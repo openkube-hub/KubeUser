@@ -70,6 +70,13 @@ type UserSpec struct {
 	// +kubebuilder:validation:Required
 	Auth *AuthSpec `json:"auth"`
 
+	// DefaultNamespace sets the namespace of the generated kubeconfig context.
+	// If unset, "default" is used. The namespace is not required to exist.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	DefaultNamespace string `json:"defaultNamespace,omitempty"`
+
 	// Roles is a list of namespace-scoped Role bindings. Uniqueness per
 	// (namespace, kind, role) is enforced by the webhook and controller via
 	// RoleSpec.BindingKey — a composite key can't be a CRD listMapKey, so it

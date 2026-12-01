@@ -430,3 +430,47 @@ func TestValidateAuthSpec(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateDefaultNamespace covers the webhook's spec.defaultNamespace
+// contract on both create and update: DNS-1123 labels are accepted, anything
+// else is rejected, and the namespace is not required to exist.
+func TestValidateDefaultNamespace(t *testing.T) {
+	tests := []struct {
+		name      string
+		namespace string
+		wantErr   bool
+	}{
+		{name: "unset accepted", namespace: ""},
+		{name: "valid label accepted (namespace need not exist)", namespace: "team-payments"},
+		{name: "max length accepted", namespace: strings.Repeat("a", 63)},
+		{name: "uppercase and underscore rejected", namespace: "Team_Foo", wantErr: true},
+		{name: "64 chars rejected", namespace: strings.Repeat("a", 64), wantErr: true},
+		{name: "leading dash rejected", namespace: "-team", wantErr: true},
+		{name: "dot rejected", namespace: "team.payments", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWebhook(t)
+			user := &authv1alpha1.User{
+				ObjectMeta: metav1.ObjectMeta{Name: "alice"},
+				Spec: authv1alpha1.UserSpec{
+					Auth:             &authv1alpha1.AuthSpec{Type: strPtr("x509"), TTL: "24h"},
+					DefaultNamespace: tt.namespace,
+				},
+			}
+
+			_, createErr := w.ValidateCreate(context.Background(), user)
+			_, updateErr := w.ValidateUpdate(context.Background(), user.DeepCopy(), user)
+			for op, err := range map[string]error{"create": createErr, "update": updateErr} {
+				if tt.wantErr {
+					if err == nil || !strings.Contains(err.Error(), "spec.defaultNamespace") {
+						t.Errorf("%s: want spec.defaultNamespace error for %q, got %v", op, tt.namespace, err)
+					}
+				} else if err != nil {
+					t.Errorf("%s: unexpected error for %q: %v", op, tt.namespace, err)
+				}
+			}
+		})
+	}
+}

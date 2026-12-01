@@ -11,6 +11,9 @@ spec:
     type: x509  # Required: must be 'x509' or 'oidc'
     ttl: "2160h"  # Optional: defaults to 2160h (90 days)
     autoRenew: true  # Optional: defaults to false
+
+  # Namespace of the generated kubeconfig context (optional, defaults to "default")
+  defaultNamespace: "development"
   
   # Namespace-scoped role bindings
   roles:

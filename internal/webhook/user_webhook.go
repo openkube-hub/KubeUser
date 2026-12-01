@@ -13,6 +13,7 @@ import (
 
 	authv1alpha1 "github.com/openkube-hub/KubeUser/api/v1alpha1"
 	"github.com/openkube-hub/KubeUser/internal/controller/auth"
+	"github.com/openkube-hub/KubeUser/internal/controller/helpers"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -118,6 +119,10 @@ func (w *UserWebhook) ValidateCreate(ctx context.Context, obj runtime.Object) (a
 		return nil, err
 	}
 
+	if err := helpers.ValidateDefaultNamespace(user.Spec.DefaultNamespace); err != nil {
+		return nil, err
+	}
+
 	return nil, nil
 }
 
@@ -160,6 +165,10 @@ func (w *UserWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj runtime
 
 	// Validate Auth specification in the updated spec
 	if err := w.validateAuthSpec(newUser); err != nil {
+		return nil, err
+	}
+
+	if err := helpers.ValidateDefaultNamespace(newUser.Spec.DefaultNamespace); err != nil {
 		return nil, err
 	}
 

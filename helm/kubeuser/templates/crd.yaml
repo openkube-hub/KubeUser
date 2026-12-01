@@ -121,6 +121,13 @@ spec:
                 x-kubernetes-list-map-keys:
                 - existingClusterRole
                 x-kubernetes-list-type: map
+              defaultNamespace:
+                description: |-
+                  DefaultNamespace sets the namespace of the generated kubeconfig context.
+                  If unset, "default" is used. The namespace is not required to exist.
+                maxLength: 63
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
               roles:
                 description: |-
                   Roles is a list of namespace-scoped Role bindings. Uniqueness per

@@ -6,6 +6,7 @@ spec:
   auth:
     type: x509
     ttl: 720h
+  defaultNamespace: dev
   roles:
     - namespace: dev
       existingClusterRole: kubeuser-developer

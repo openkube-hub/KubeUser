@@ -690,7 +690,7 @@ func (rm *RotationManager) atomicSecretUpdate(ctx context.Context, user *authv1a
 
 	// Build new kubeconfig before touching either target secret; if serialization
 	// fails we abort here instead of half-writing the shadow-flip.
-	newKubeconfig, err := rm.buildKubeconfig(apiServer, caData, signedCert, newKeyPEM, username)
+	newKubeconfig, err := rm.buildKubeconfig(apiServer, caData, signedCert, newKeyPEM, username, helpers.GetKubeconfigNamespace(user))
 	if err != nil {
 		return fmt.Errorf("failed to build kubeconfig: %w", err)
 	}
@@ -928,8 +928,8 @@ func (rm *RotationManager) getAPIServerURL() string {
 	return certs.GetAPIServerURL()
 }
 
-func (rm *RotationManager) buildKubeconfig(apiServer string, caData, signedCert, keyPEM []byte, username string) ([]byte, error) {
-	return certs.BuildCertKubeconfigWithClusterName(apiServer, caData, signedCert, keyPEM, username, rm.clusterName)
+func (rm *RotationManager) buildKubeconfig(apiServer string, caData, signedCert, keyPEM []byte, username, namespace string) ([]byte, error) {
+	return certs.BuildCertKubeconfigWithClusterName(apiServer, caData, signedCert, keyPEM, username, rm.clusterName, namespace)
 }
 
 func (rm *RotationManager) extractCertificateExpiry(certData []byte) (time.Time, error) {

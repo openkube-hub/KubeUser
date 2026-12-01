@@ -238,6 +238,7 @@ spec:
     type: x509        # REQUIRED: currently only 'x509' is supported
     ttl: "72h"        # Optional: default 2160h (90 days)
     autoRenew: false  # Optional: default true
+  defaultNamespace: "development"  # Optional: kubeconfig context namespace (default: "default")
   roles:
     - namespace: "development"
       existingRole: "developer"
@@ -301,6 +302,7 @@ kubectl --kubeconfig /tmp/kubeconfig get pods -n dev
 | `spec.auth.ttl` | `string` | No | Certificate lifetime (default: `2160h`) |
 | `spec.auth.autoRenew` | `boolean` | No | Enable automatic renewal (default: `true`) |
 | `spec.auth.renewBefore` | `string` | No | Renew this duration before expiry. Cannot exceed 90% of TTL |
+| `spec.defaultNamespace` | `string` | No | Namespace of the generated kubeconfig context (default: `default`). Must be a DNS-1123 label; the namespace does not need to exist. Changing it updates the existing kubeconfig without reissuing the certificate |
 | `spec.roles` | `[]RoleSpec` | No | Namespace-scoped role bindings |
 | `spec.roles[].namespace` | `string` | Yes | Target namespace |
 | `spec.roles[].existingRole` | `string` | Yes (or `existingClusterRole`) | Existing Role in the same namespace |
