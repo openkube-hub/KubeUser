@@ -7,6 +7,33 @@ entries:
         url: https://openkube-hub.github.io/KubeUser/release-key.asc
       category: Infrastructure
     apiVersion: v2
+    appVersion: 0.2.0
+    created: "2026-12-01T21:47:41.743963022Z"
+    description: A Helm chart for KubeUser - Kubernetes-native user management operator
+    digest: 060863920d5c9a304a3b5e78877c3587ec82f5c4cfe58ec2560e82e9d0f73af3
+    home: https://github.com/openkube-hub/KubeUser
+    keywords:
+    - kubernetes
+    - operator
+    - user-management
+    - rbac
+    - authentication
+    maintainers:
+    - name: KubeUser Team
+      url: https://github.com/openkube-hub/KubeUser
+    name: kubeuser
+    sources:
+    - https://github.com/openkube-hub/KubeUser
+    type: application
+    urls:
+    - https://github.com/openkube-hub/KubeUser/releases/download/kubeuser-0.2.0/kubeuser-0.2.0.tgz
+    version: 0.2.0
+  - annotations:
+      artifacthub.io/signKey: |
+        fingerprint: 280EF6E0A697EF70F327B63B28346DDB12B92C97
+        url: https://openkube-hub.github.io/KubeUser/release-key.asc
+      category: Infrastructure
+    apiVersion: v2
     appVersion: 0.1.3
     created: "2026-11-04T22:07:07.942081217Z"
     description: A Helm chart for KubeUser - Kubernetes-native user management operator
@@ -287,4 +314,4 @@ entries:
     urls:
     - https://openkube-hub.github.io/KubeUser/kubeuser-0.0.5.tgz
     version: 0.0.5
-generated: "2026-11-04T22:07:07.942123539Z"
+generated: "2026-12-01T21:47:41.74402071Z"
