@@ -299,6 +299,7 @@ kubectl --kubeconfig /tmp/kubeconfig get pods -n dev
 | `spec.auth.ttl` | `string` | 否 | 证书有效期(默认 `2160h`) |
 | `spec.auth.autoRenew` | `boolean` | 否 | 是否启用自动续期(默认 `true`) |
 | `spec.auth.renewBefore` | `string` | 否 | 到期前多久开始续期。不能超过 TTL 的 90% |
+| `spec.defaultNamespace` | `string` | 否 | 生成的 kubeconfig 上下文所使用的命名空间(默认 `default`)。必须是 DNS-1123 标签,命名空间无需已存在。修改后会直接更新现有 kubeconfig,无需重新签发证书 |
 | `spec.roles` | `[]RoleSpec` | 否 | 命名空间级角色绑定 |
 | `spec.roles[].namespace` | `string` | 是 | 目标命名空间 |
 | `spec.roles[].existingRole` | `string` | 是(或 `existingClusterRole`) | 同命名空间下已存在的 Role |

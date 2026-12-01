@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -160,6 +161,7 @@ func TestBuildCertKubeconfig(t *testing.T) {
 				"current-context:",
 				"  name: cluster",
 				"    cluster: cluster",
+				"    namespace: default",
 			}
 			for _, expected := range expectedStrings {
 				if !contains(kubeconfigStr, expected) {
@@ -182,6 +184,7 @@ func TestBuildCertKubeconfigWithClusterName(t *testing.T) {
 		keyData,
 		"alice",
 		"production",
+		"team-payments",
 	)
 	if err != nil {
 		t.Fatalf("BuildCertKubeconfigWithClusterName() unexpected error: %v", err)
@@ -193,11 +196,132 @@ func TestBuildCertKubeconfigWithClusterName(t *testing.T) {
 		"    cluster: production",
 		"  name: alice@production",
 		"current-context: alice@production",
+		"    namespace: team-payments",
 	}
 	for _, expected := range expectedStrings {
 		if !contains(got, expected) {
 			t.Errorf("BuildCertKubeconfigWithClusterName() missing expected string: %s", expected)
 		}
+	}
+}
+
+func newKubeconfigTestClient(t *testing.T, objs ...client.Object) client.Client {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("scheme: %v", err)
+	}
+	caCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "kube-root-ca.crt", Namespace: "default"},
+		Data:       map[string]string{"ca.crt": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"},
+	}
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objs, caCM)...).Build()
+}
+
+func currentContextNamespace(t *testing.T, kubeconfig []byte) string {
+	t.Helper()
+	cfg, err := clientcmd.Load(kubeconfig)
+	if err != nil {
+		t.Fatalf("parse kubeconfig: %v", err)
+	}
+	kubeContext, ok := cfg.Contexts[cfg.CurrentContext]
+	if !ok {
+		t.Fatalf("current context %q missing from kubeconfig", cfg.CurrentContext)
+	}
+	return kubeContext.Namespace
+}
+
+// TestPersistKubeconfig_UsesDefaultNamespace guards that initial issuance
+// resolves spec.defaultNamespace into the kubeconfig context, and that an
+// unset field keeps the historical "default".
+func TestPersistKubeconfig_UsesDefaultNamespace(t *testing.T) {
+	t.Setenv("KUBEUSER_NAMESPACE", "kubeuser")
+	certPEM := []byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----")
+	keyPEM := []byte("-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----")
+
+	tests := []struct {
+		name             string
+		defaultNamespace string
+		want             string
+	}{
+		{name: "unset falls back to default", defaultNamespace: "", want: "default"},
+		{name: "custom namespace", defaultNamespace: "team-payments", want: "team-payments"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cli := newKubeconfigTestClient(t)
+			user := &authv1alpha1.User{
+				ObjectMeta: metav1.ObjectMeta{Name: "alice"},
+				Spec:       authv1alpha1.UserSpec{DefaultNamespace: tt.defaultNamespace},
+			}
+			if err := persistKubeconfig(context.Background(), cli, user, certPEM, keyPEM, "cluster"); err != nil {
+				t.Fatalf("persistKubeconfig: %v", err)
+			}
+			got := &corev1.Secret{}
+			if err := cli.Get(context.Background(), client.ObjectKey{Name: "alice-kubeconfig", Namespace: "kubeuser"}, got); err != nil {
+				t.Fatalf("get kubeconfig secret: %v", err)
+			}
+			if ns := currentContextNamespace(t, got.Data["config"]); ns != tt.want {
+				t.Errorf("kubeconfig context namespace = %q, want %q (spec.defaultNamespace not applied at issuance)", ns, tt.want)
+			}
+		})
+	}
+}
+
+// TestSyncKubeconfigNamespace guards that changing spec.defaultNamespace on an
+// existing User reaches its kubeconfig. EnsureCertKubeconfigWithDuration
+// returns early once the kubeconfig secret exists, so without this sync the
+// new namespace would only appear after the next certificate rotation.
+func TestSyncKubeconfigNamespace(t *testing.T) {
+	ctx := context.Background()
+	kcfg, err := BuildCertKubeconfig("https://kubernetes.default.svc",
+		[]byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"),
+		[]byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"),
+		[]byte("-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----"),
+		"alice")
+	if err != nil {
+		t.Fatalf("BuildCertKubeconfig: %v", err)
+	}
+	existing := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "alice-kubeconfig", Namespace: "kubeuser"},
+		Data:       map[string][]byte{"config": kcfg},
+	}
+	cli := newKubeconfigTestClient(t, existing)
+	key := client.ObjectKeyFromObject(existing)
+
+	got := &corev1.Secret{}
+	if err := cli.Get(ctx, key, got); err != nil {
+		t.Fatalf("get kubeconfig secret: %v", err)
+	}
+	rv := got.ResourceVersion
+
+	sync := func(namespace string) *corev1.Secret {
+		t.Helper()
+		if err := syncKubeconfigNamespace(ctx, cli, got, namespace); err != nil {
+			t.Fatalf("syncKubeconfigNamespace(%q): %v", namespace, err)
+		}
+		fresh := &corev1.Secret{}
+		if err := cli.Get(ctx, key, fresh); err != nil {
+			t.Fatalf("get kubeconfig secret: %v", err)
+		}
+		return fresh
+	}
+
+	got = sync("default")
+	if got.ResourceVersion != rv {
+		t.Errorf("sync rewrote the secret although the namespace already matched; it must be a no-op to avoid reconcile churn")
+	}
+
+	got = sync("team-payments")
+	if ns := currentContextNamespace(t, got.Data["config"]); ns != "team-payments" {
+		t.Errorf("kubeconfig context namespace = %q after sync, want team-payments (spec.defaultNamespace change not applied to existing kubeconfig)", ns)
+	}
+	cfg, err := clientcmd.Load(got.Data["config"])
+	if err != nil {
+		t.Fatalf("parse kubeconfig: %v", err)
+	}
+	if authInfo := cfg.AuthInfos["alice"]; authInfo == nil || len(authInfo.ClientCertificateData) == 0 || len(authInfo.ClientKeyData) == 0 {
+		t.Errorf("sync lost the client credentials from the kubeconfig")
 	}
 }
 

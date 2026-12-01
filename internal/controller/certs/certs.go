@@ -83,9 +83,17 @@ func EnsureCertKubeconfigWithDuration(ctx context.Context, r client.Client, user
 		return false, false, fmt.Errorf("failed to ensure private key: %w", err)
 	}
 
-	// Stage 4: Check if kubeconfig already exists (early return)
-	if kubeconfigExists(ctx, r, cfgSecretName, userNamespace) {
+	// Stage 4: If kubeconfig already exists, only reconcile its context namespace (early return)
+	var existingCfg corev1.Secret
+	err = r.Get(ctx, types.NamespacedName{Name: cfgSecretName, Namespace: userNamespace}, &existingCfg)
+	if err == nil {
+		if err := syncKubeconfigNamespace(ctx, r, &existingCfg, helpers.GetKubeconfigNamespace(user)); err != nil {
+			return false, false, fmt.Errorf("failed to sync kubeconfig namespace: %w", err)
+		}
 		return false, false, nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return false, false, fmt.Errorf("failed to get kubeconfig secret: %w", err)
 	}
 
 	// Stage 5: Ensure signed certificate (handles CSR lifecycle)
@@ -132,11 +140,31 @@ func handleCertificateRotation(ctx context.Context, r client.Client, cfgSecretNa
 	return nil
 }
 
-// kubeconfigExists checks if a kubeconfig secret already exists
-func kubeconfigExists(ctx context.Context, r client.Client, cfgSecretName, namespace string) bool {
-	var existingCfg corev1.Secret
-	err := r.Get(ctx, types.NamespacedName{Name: cfgSecretName, Namespace: namespace}, &existingCfg)
-	return err == nil
+// syncKubeconfigNamespace rewrites the current context's namespace in an
+// existing kubeconfig secret when it differs from the desired one, so a
+// spec.defaultNamespace change takes effect without reissuing the certificate.
+func syncKubeconfigNamespace(ctx context.Context, r client.Client, cfgSecret *corev1.Secret, namespace string) error {
+	cfg, err := clientcmd.Load(cfgSecret.Data["config"])
+	if err != nil {
+		return fmt.Errorf("failed to parse kubeconfig: %w", err)
+	}
+	kubeContext, ok := cfg.Contexts[cfg.CurrentContext]
+	if !ok {
+		return fmt.Errorf("current context %q not found in kubeconfig", cfg.CurrentContext)
+	}
+	if kubeContext.Namespace == namespace {
+		return nil
+	}
+
+	logf.FromContext(ctx).Info("Updating kubeconfig context namespace",
+		"secret", cfgSecret.Name, "old", kubeContext.Namespace, "new", namespace)
+	kubeContext.Namespace = namespace
+	kcfg, err := clientcmd.Write(*cfg)
+	if err != nil {
+		return fmt.Errorf("failed to serialize kubeconfig: %w", err)
+	}
+	cfgSecret.Data["config"] = kcfg
+	return r.Update(ctx, cfgSecret)
 }
 
 // ensureNamespace verifies that the target namespace exists
@@ -488,7 +516,7 @@ func persistKubeconfig(ctx context.Context, r client.Client, user *authv1alpha1.
 	}
 
 	// Build kubeconfig
-	kcfg, err := buildCertKubeconfig(apiServer, caData, certPEM, keyPEM, username, clusterName)
+	kcfg, err := buildCertKubeconfig(apiServer, caData, certPEM, keyPEM, username, clusterName, helpers.GetKubeconfigNamespace(user))
 	if err != nil {
 		return fmt.Errorf("failed to build kubeconfig: %w", err)
 	}
@@ -547,9 +575,12 @@ func getClusterCA(ctx context.Context, r client.Client) ([]byte, error) {
 // buildCertKubeconfig serializes a kubeconfig for the given user via
 // clientcmd. All byte inputs are raw PEM; clientcmd handles the base64
 // encoding on YAML emission itself, so no pre-encoding is required.
-func buildCertKubeconfig(apiServer string, caData, certData, keyData []byte, username, clusterName string) ([]byte, error) {
+func buildCertKubeconfig(apiServer string, caData, certData, keyData []byte, username, clusterName, namespace string) ([]byte, error) {
 	if clusterName == "" {
 		clusterName = helpers.DefaultKubeconfigClusterName
+	}
+	if namespace == "" {
+		namespace = helpers.DefaultKubeconfigNamespace
 	}
 	contextName := fmt.Sprintf("%s@%s", username, clusterName)
 	kubeconfig, err := clientcmd.Write(clientcmdapi.Config{
@@ -571,7 +602,7 @@ func buildCertKubeconfig(apiServer string, caData, certData, keyData []byte, use
 			contextName: {
 				Cluster:   clusterName,
 				AuthInfo:  username,
-				Namespace: "default",
+				Namespace: namespace,
 			},
 		},
 		CurrentContext: contextName,
@@ -768,12 +799,12 @@ func GetAPIServerURL() string {
 // BuildCertKubeconfig builds a kubeconfig with certificate authentication
 // using the default cluster name (exported for renewal package).
 func BuildCertKubeconfig(apiServer string, caData, signedCert, keyPEM []byte, username string) ([]byte, error) {
-	return BuildCertKubeconfigWithClusterName(apiServer, caData, signedCert, keyPEM, username, helpers.DefaultKubeconfigClusterName)
+	return BuildCertKubeconfigWithClusterName(apiServer, caData, signedCert, keyPEM, username, helpers.DefaultKubeconfigClusterName, helpers.DefaultKubeconfigNamespace)
 }
 
-// BuildCertKubeconfigWithClusterName builds a kubeconfig with a configurable cluster name.
-func BuildCertKubeconfigWithClusterName(apiServer string, caData, signedCert, keyPEM []byte, username, clusterName string) ([]byte, error) {
-	return buildCertKubeconfig(apiServer, caData, signedCert, keyPEM, username, clusterName)
+// BuildCertKubeconfigWithClusterName builds a kubeconfig with a configurable cluster name and context namespace.
+func BuildCertKubeconfigWithClusterName(apiServer string, caData, signedCert, keyPEM []byte, username, clusterName, namespace string) ([]byte, error) {
+	return buildCertKubeconfig(apiServer, caData, signedCert, keyPEM, username, clusterName, namespace)
 }
 
 // ExtractCertificateExpiryWithFormatDetection extracts certificate expiry (exported for renewal package)

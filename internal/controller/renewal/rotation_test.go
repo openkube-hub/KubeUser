@@ -95,6 +95,7 @@ func TestRotationManagerBuildKubeconfigUsesConfiguredClusterName(t *testing.T) {
 		[]byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"),
 		[]byte("-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----"),
 		"alice",
+		"default",
 	)
 	if err != nil {
 		t.Fatalf("buildKubeconfig() unexpected error: %v", err)
@@ -782,6 +783,44 @@ func TestRotationManager_AtomicSecretUpdate_KeySecretCarriesOwnerReference(t *te
 	}
 	if ref.APIVersion != authv1alpha1.GroupVersion.String() {
 		t.Errorf("key secret OwnerReference.APIVersion = %q, want %q (empty APIVersion causes GC to skip the ref)", ref.APIVersion, authv1alpha1.GroupVersion.String())
+	}
+}
+
+// TestRotationManager_AtomicSecretUpdate_PreservesDefaultNamespace guards that a
+// rotated kubeconfig keeps spec.defaultNamespace as its context namespace. If
+// the flip ever rebuilds the kubeconfig with a hardcoded namespace, every
+// renewal silently resets users back to "default".
+func TestRotationManager_AtomicSecretUpdate_PreservesDefaultNamespace(t *testing.T) {
+	t.Setenv("KUBEUSER_NAMESPACE", "kubeuser")
+
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("corev1 scheme: %v", err)
+	}
+	caCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "kube-root-ca.crt", Namespace: "default"},
+		Data:       map[string]string{"ca.crt": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"},
+	}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(caCM).Build()
+	rm := NewRotationManager(cli, record.NewFakeRecorder(10), "kubernetes.io/kube-apiserver-client", "", nil)
+
+	user := &authv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: "alice", UID: "12345678-1234-1234-1234-123456789012"},
+		Spec:       authv1alpha1.UserSpec{DefaultNamespace: "team-payments"},
+	}
+	newKeyPEM := []byte("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----")
+	signedCert := []byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----")
+
+	if err := rm.atomicSecretUpdate(context.Background(), user, newKeyPEM, signedCert); err != nil {
+		t.Fatalf("atomicSecretUpdate: %v", err)
+	}
+
+	got := &corev1.Secret{}
+	if err := cli.Get(context.Background(), client.ObjectKey{Name: "alice-kubeconfig", Namespace: "kubeuser"}, got); err != nil {
+		t.Fatalf("get kubeconfig secret: %v", err)
+	}
+	if !strings.Contains(string(got.Data["config"]), "    namespace: team-payments") {
+		t.Errorf("rotated kubeconfig dropped spec.defaultNamespace; context namespace must be team-payments, got:\n%s", got.Data["config"])
 	}
 }
 

@@ -23,7 +23,19 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-const DefaultKubeconfigClusterName = "cluster"
+const (
+	DefaultKubeconfigClusterName = "cluster"
+	DefaultKubeconfigNamespace   = "default"
+)
+
+// GetKubeconfigNamespace returns the context namespace for the user's
+// generated kubeconfig, falling back to "default" when spec.defaultNamespace is unset.
+func GetKubeconfigNamespace(user *authv1alpha1.User) string {
+	if user.Spec.DefaultNamespace == "" {
+		return DefaultKubeconfigNamespace
+	}
+	return user.Spec.DefaultNamespace
+}
 
 // GetAutoRenew returns the autoRenew value with default of true if not specified
 func GetAutoRenew(user *authv1alpha1.User) bool {
@@ -64,6 +76,18 @@ func ValidateKubeconfigClusterName(clusterName string) error {
 	}
 	if errs := validation.IsDNS1123Label(clusterName); len(errs) > 0 {
 		return fmt.Errorf("cluster name %q is not a valid DNS-1123 label: %s", clusterName, strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// ValidateDefaultNamespace enforces the DNS-1123 label rule on
+// spec.defaultNamespace. An empty value is valid and means "default".
+func ValidateDefaultNamespace(namespace string) error {
+	if namespace == "" {
+		return nil
+	}
+	if errs := validation.IsDNS1123Label(namespace); len(errs) > 0 {
+		return fmt.Errorf("spec.defaultNamespace %q is not a valid DNS-1123 label: %s", namespace, strings.Join(errs, "; "))
 	}
 	return nil
 }

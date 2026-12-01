@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -244,4 +245,37 @@ var _ = Describe("User status schema: phase and rotationStep enums (issue #62)",
 		err = k8sClient.Status().Update(ctx, u)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "unknown status.rotationStep must be rejected by the CRD enum, got: %v", err)
 	})
+})
+
+// Regression tests for issue #89: spec.defaultNamespace becomes the generated
+// kubeconfig's context namespace, so the CRD schema must hold it to a
+// DNS-1123 label even when the validating webhook is bypassed.
+var _ = Describe("User spec schema: defaultNamespace (issue #89)", func() {
+	ctx := context.Background()
+
+	newUser := func(name, namespace string) *authv1alpha1.User {
+		return &authv1alpha1.User{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: authv1alpha1.UserSpec{
+				Auth:             &authv1alpha1.AuthSpec{Type: &[]string{auth.AuthTypeX509}[0], TTL: "24h"},
+				DefaultNamespace: namespace,
+			},
+		}
+	}
+
+	It("accepts a DNS-1123 label, including one for a namespace that does not exist", func() {
+		u := newUser("issue89-valid", "team-payments")
+		Expect(k8sClient.Create(ctx, u)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, u) })
+	})
+
+	DescribeTable("rejects values that are not DNS-1123 labels",
+		func(name, namespace string) {
+			err := k8sClient.Create(ctx, newUser(name, namespace))
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(),
+				"spec.defaultNamespace %q must be rejected by the CRD schema, got: %v", namespace, err)
+		},
+		Entry("uppercase and underscore", "issue89-invalid-chars", "Team_Foo"),
+		Entry("longer than 63 characters", "issue89-too-long", strings.Repeat("a", 64)),
+	)
 })
