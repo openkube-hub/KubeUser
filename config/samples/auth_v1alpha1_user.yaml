@@ -14,6 +14,10 @@ spec:
 
   # Namespace of the generated kubeconfig context (optional, defaults to "default")
   defaultNamespace: "development"
+
+  # Address for the self-service bootstrap link (optional). Reserved for the
+  # planned bootstrap flow; it has no effect yet.
+  email: "user-sample@example.com"
   
   # Namespace-scoped role bindings
   roles:

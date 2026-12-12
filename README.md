@@ -114,7 +114,7 @@ For production installs, see [Installation](#installation) below.
 - [x] **Prometheus Metrics & Alerting** — rotation counters, duration histograms, expiry gauges, pre-built Grafana dashboard, and shipped PrometheusRule alerts
 - [x] **Kubernetes Events** — structured events surfaced via `kubectl describe user`
 - [x] **Status Conditions** — standard `Ready`, `Renewing`, and `AutoRenewal` conditions for declarative status checks
-- [x] **kubectl Printer Columns** — `kubectl get users` shows Phase, AutoRenew, Expiry, NextRenewal, Age, and Message
+- [x] **kubectl Printer Columns** — `kubectl get users` shows Phase, AutoRenew, Expiry, NextRenewal, Age, and (with `-o wide`) Bootstrap and Message
 
 #### 🚧 Planned
 
@@ -239,6 +239,7 @@ spec:
     ttl: "72h"        # Optional: default 2160h (90 days)
     autoRenew: false  # Optional: default true
   defaultNamespace: "development"  # Optional: kubeconfig context namespace (default: "default")
+  email: "alice@example.com"       # Optional: address for the planned self-service bootstrap link
   roles:
     - namespace: "development"
       existingRole: "developer"
@@ -303,6 +304,7 @@ kubectl --kubeconfig /tmp/kubeconfig get pods -n dev
 | `spec.auth.autoRenew` | `boolean` | No | Enable automatic renewal (default: `true`) |
 | `spec.auth.renewBefore` | `string` | No | Renew this duration before expiry. Cannot exceed 90% of TTL |
 | `spec.defaultNamespace` | `string` | No | Namespace of the generated kubeconfig context (default: `default`). Must be a DNS-1123 label; the namespace does not need to exist. Changing it updates the existing kubeconfig without reissuing the certificate |
+| `spec.email` | `string` | No | Address the self-service bootstrap link will be sent to. Reserved for the planned bootstrap flow ([#111](https://github.com/openkube-hub/KubeUser/issues/111)); setting it has no effect yet. Must be a single plain ASCII address such as `user@example.com` (no display name, quotes, spaces, IP literal or non-ASCII characters; the local part must start with a letter, digit or `_`), at most 254 characters with at most 64 before the `@`. Omit the field to clear it. Stored in plain text and visible to anyone who can read User objects |
 | `spec.roles` | `[]RoleSpec` | No | Namespace-scoped role bindings |
 | `spec.roles[].namespace` | `string` | Yes | Target namespace |
 | `spec.roles[].existingRole` | `string` | Yes (or `existingClusterRole`) | Existing Role in the same namespace |

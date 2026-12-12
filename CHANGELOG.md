@@ -9,6 +9,29 @@ for those releases are on the
 
 ## [Unreleased]
 
+### Upgrade notes
+- **Re-apply the CRD if Helm does not manage it for you, and set `spec.email`
+  only after the new controller is fully rolled out.** This release adds
+  `spec.email`, `status.bootstrapPhase` and `status.bootstrapTokenExpiresAt` to
+  the `User` CRD. `helm upgrade` updates the CRD automatically while
+  `crds.install: true` (the default). With `crds.install: false`, kustomize
+  (`kubectl apply -k config/default`) or `make install`, apply the new CRD
+  first, otherwise the API server prunes the new fields on write. A controller from an earlier release does not know `spec.email`
+  and removes it from any User it updates, so an address set during the
+  rollout, or present when you roll back, can be lost without an error.
+
+### Added
+- **`spec.email`, `status.bootstrapPhase` and
+  `status.bootstrapTokenExpiresAt`** prepare the `User` API for the
+  self-service kubeconfig bootstrap (#111). Nothing reads or writes them yet,
+  so existing Users reconcile exactly as before. `spec.email` is optional and
+  must be a single plain ASCII address such as `user@example.com`, enforced by
+  both the CRD schema and the validating webhook; the accepted grammar is
+  deliberately narrower than RFC 5322 and may be widened later.
+  `status.bootstrapPhase` is one of `NotConfigured`, `Pending`, `Sent` or
+  `Consumed`, and is shown as the `Bootstrap` column of
+  `kubectl get users -o wide`. See #102.
+
 ## [0.2.0] - 2026-12-02
 
 ### Upgrade notes

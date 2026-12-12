@@ -112,7 +112,7 @@ kubectl --kubeconfig alice.kubeconfig get pods -A
 - [x] **Prometheus 指标与告警** —— 轮换计数器、耗时直方图、到期 Gauge,预置 Grafana 仪表盘和 PrometheusRule 告警
 - [x] **Kubernetes 事件** —— 通过 `kubectl describe user` 输出结构化事件
 - [x] **状态 Conditions** —— 标准的 `Ready`、`Renewing`、`AutoRenewal` 条件,便于声明式状态检查
-- [x] **kubectl 打印列** —— `kubectl get users` 展示 Phase、AutoRenew、Expiry、NextRenewal、Age、Message
+- [x] **kubectl 打印列** —— `kubectl get users` 展示 Phase、AutoRenew、Expiry、NextRenewal、Age,使用 `-o wide` 时还会展示 Bootstrap 和 Message
 
 #### 🚧 规划中
 
@@ -300,6 +300,7 @@ kubectl --kubeconfig /tmp/kubeconfig get pods -n dev
 | `spec.auth.autoRenew` | `boolean` | 否 | 是否启用自动续期(默认 `true`) |
 | `spec.auth.renewBefore` | `string` | 否 | 到期前多久开始续期。不能超过 TTL 的 90% |
 | `spec.defaultNamespace` | `string` | 否 | 生成的 kubeconfig 上下文所使用的命名空间(默认 `default`)。必须是 DNS-1123 标签,命名空间无需已存在。修改后会直接更新现有 kubeconfig,无需重新签发证书 |
+| `spec.email` | `string` | 否 | 自助引导(bootstrap)链接的接收邮箱。为规划中的引导流程预留([#111](https://github.com/openkube-hub/KubeUser/issues/111)),目前设置后不产生任何效果。必须是单个纯 ASCII 地址,例如 `user@example.com`(不允许显示名、引号、空格、IP 字面量或非 ASCII 字符;本地部分必须以字母、数字或 `_` 开头),总长不超过 254 个字符,`@` 之前不超过 64 个字符。删除该字段即可清除。以明文存储,任何能读取 User 对象的人都可以看到 |
 | `spec.roles` | `[]RoleSpec` | 否 | 命名空间级角色绑定 |
 | `spec.roles[].namespace` | `string` | 是 | 目标命名空间 |
 | `spec.roles[].existingRole` | `string` | 是(或 `existingClusterRole`) | 同命名空间下已存在的 Role |
