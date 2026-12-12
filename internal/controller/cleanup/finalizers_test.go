@@ -88,6 +88,58 @@ func TestCleanupUserResources_DeletesRotationArtifacts(t *testing.T) {
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "bob-rotation-temp", Namespace: "kubeuser"}})
 }
 
+// Issue #101: the private key of an in-flight initial issuance is parked in
+// <user>-issuance-temp. This guards against that Secret (a private key)
+// outliving a User deleted mid-issuance. The unlabelled case proves the
+// finalizer deletes it by name and does not rely on the label-selector pass,
+// which lists from the cache and would also miss a Secret whose label was
+// stripped. bob's pending key must survive, or the by-name list is wrong.
+func TestCleanupUserResources_DeletesPendingIssuanceKey(t *testing.T) {
+	t.Setenv("KUBEUSER_NAMESPACE", "kubeuser")
+
+	tests := []struct {
+		name   string
+		labels map[string]string
+	}{
+		{name: "labelled", labels: map[string]string{"auth.openkube.io/user": "alice"}},
+		{name: "unlabelled", labels: nil},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			user := &authv1alpha1.User{ObjectMeta: metav1.ObjectMeta{Name: "alice", UID: "uid-123"}}
+			alicePending := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "alice-issuance-temp", Namespace: "kubeuser", Labels: tc.labels},
+				Data:       map[string][]byte{"key.pem": []byte("alice-pending-key")},
+			}
+			bobPending := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "bob-issuance-temp", Namespace: "kubeuser",
+					Labels: map[string]string{"auth.openkube.io/user": "bob"},
+				},
+				Data: map[string][]byte{"key.pem": []byte("bob-pending-key")},
+			}
+
+			cli := fake.NewClientBuilder().
+				WithScheme(newScheme(t)).
+				WithObjects(user, alicePending, bobPending).
+				Build()
+
+			if err := CleanupUserResources(context.Background(), cli, user); err != nil {
+				t.Fatalf("CleanupUserResources returned unexpected error: %v", err)
+			}
+
+			err := cli.Get(context.Background(), client.ObjectKeyFromObject(alicePending), &corev1.Secret{})
+			if !apierrors.IsNotFound(err) {
+				t.Errorf("alice-issuance-temp (%s): expected NotFound, got %v: a pending private key would outlive its User", tc.name, err)
+			}
+			if err := cli.Get(context.Background(), client.ObjectKeyFromObject(bobPending), &corev1.Secret{}); err != nil {
+				t.Errorf("bob-issuance-temp (different user, must survive): %v", err)
+			}
+		})
+	}
+}
+
 // Regression test for issue #54: partial cleanup failures must surface as an
 // error so the caller can retain the finalizer and requeue. Silently swallowing
 // errors here previously caused permanent resource leaks — the finalizer would
@@ -120,6 +172,24 @@ func TestCleanupUserResources_PropagatesDeletionErrors(t *testing.T) {
 				},
 			},
 			wantContains: "delete Secret kubeuser/alice-key",
+		},
+		{
+			// Issue #101: a pending key that cannot be deleted must hold the
+			// finalizer, otherwise the User disappears and the key leaks.
+			name: "pending issuance key delete fails",
+			objects: []client.Object{
+				user,
+				&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "alice-issuance-temp", Namespace: "kubeuser"}},
+			},
+			funcs: interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if s, ok := obj.(*corev1.Secret); ok && s.Name == "alice-issuance-temp" {
+						return injected
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			},
+			wantContains: "delete Secret kubeuser/alice-issuance-temp",
 		},
 		{
 			name: "labelled secret list fails",
@@ -230,6 +300,8 @@ func TestCleanupUserResources_AggregatesMultipleErrors(t *testing.T) {
 	objects := []client.Object{
 		user,
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "alice-key", Namespace: "kubeuser"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "alice-issuance-temp", Namespace: "kubeuser"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "alice-kubeconfig", Namespace: "kubeuser"}},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{
 			Name:   "alice-crb",
 			Labels: map[string]string{"auth.openkube.io/user": "alice"},
@@ -252,7 +324,10 @@ func TestCleanupUserResources_AggregatesMultipleErrors(t *testing.T) {
 		t.Fatal("expected aggregated error, got nil")
 	}
 	msg := err.Error()
-	for _, want := range []string{"alice-key", "alice-crb"} {
+	// Every entry of the by-name list is attempted even after an earlier one
+	// fails: a loop that stops at alice-key would leave the pending key and
+	// the kubeconfig behind without reporting them.
+	for _, want := range []string{"alice-key", "alice-issuance-temp", "alice-kubeconfig", "alice-crb"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("aggregated error should name %q, got %q", want, msg)
 		}

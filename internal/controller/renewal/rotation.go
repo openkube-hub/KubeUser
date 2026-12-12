@@ -611,6 +611,12 @@ func (rm *RotationManager) ensureCSRApprovedAndGetCert(ctx context.Context, csrN
 		return false, nil, nil
 	}
 
+	// The shadow Secret stays, so the next pass requests a certificate for
+	// the same key instead of pairing it with a certificate of another one.
+	if err := helpers.DiscardCSRUnlessCertificateMatchesKey(ctx, rm.client, csr, expectedKeyPEM); err != nil {
+		return false, nil, err
+	}
+
 	logger.Info("CSR approved and certificate available", "csrName", csrName)
 	return true, csr.Status.Certificate, nil
 }
@@ -669,122 +675,46 @@ func (rm *RotationManager) createCSRFromKey(username string, keyPEM []byte) ([]b
 	}), nil
 }
 
-// atomicSecretUpdate performs zero-downtime secret update with rollback capability
+// atomicSecretUpdate switches the User to the rotated credential with a single
+// write. The private key and the certificate both live in <user>-kubeconfig
+// and nowhere else, so one Create or Update of that Secret replaces them
+// together: the API server applies it entirely or not at all, and there is no
+// intermediate state to roll back. On failure the previous kubeconfig is
+// untouched and the shadow Secret and CSR still exist, so the next pass
+// replays the flip with the same key and certificate.
 func (rm *RotationManager) atomicSecretUpdate(ctx context.Context, user *authv1alpha1.User, newKeyPEM, signedCert []byte) error {
-	// Bound the entire atomic flip (2 Get + 2 CreateOrUpdate + 1 rollback path).
-	// All calls are simple etcd writes that should never need more than 30s.
+	// Bound the flip (CA lookup + one CreateOrUpdate). These are simple etcd
+	// reads and writes that should never need more than 30s.
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	logger := logf.FromContext(ctx)
 	username := user.Name
-	userNamespace := helpers.GetKubeUserNamespace()
 
-	// Get cluster CA and API server info
 	caData, err := rm.getClusterCA(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to get cluster CA: %w", err)
 	}
 
-	apiServer := rm.getAPIServerURL()
-
-	// Build new kubeconfig before touching either target secret; if serialization
-	// fails we abort here instead of half-writing the shadow-flip.
-	newKubeconfig, err := rm.buildKubeconfig(apiServer, caData, signedCert, newKeyPEM, username, helpers.GetKubeconfigNamespace(user))
+	newKubeconfig, err := rm.buildKubeconfig(rm.getAPIServerURL(), caData, signedCert, newKeyPEM, username, helpers.GetKubeconfigNamespace(user))
 	if err != nil {
 		return fmt.Errorf("failed to build kubeconfig: %w", err)
 	}
 
-	// Backup existing secrets for rollback
-	keySecretName := fmt.Sprintf("%s-key", username)
-	cfgSecretName := fmt.Sprintf("%s-kubeconfig", username)
-
-	var oldKeySecret, oldCfgSecret *corev1.Secret
-
-	// Backup key secret
-	oldKeySecret = &corev1.Secret{}
-	err = rm.client.Get(ctx, types.NamespacedName{Name: keySecretName, Namespace: userNamespace}, oldKeySecret)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("failed to backup key secret: %w", err)
-	}
-	if apierrors.IsNotFound(err) {
-		oldKeySecret = nil // No existing secret to backup
-	}
-
-	// Backup kubeconfig secret
-	oldCfgSecret = &corev1.Secret{}
-	err = rm.client.Get(ctx, types.NamespacedName{Name: cfgSecretName, Namespace: userNamespace}, oldCfgSecret)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("failed to backup kubeconfig secret: %w", err)
-	}
-	if apierrors.IsNotFound(err) {
-		oldCfgSecret = nil // No existing secret to backup
-	}
-
-	// Update key secret first with ResourceVersion checking. Owner refs are set
-	// so ensurePrivateKey's trust check on the next reconcile recognizes this
-	// secret as operator-created rather than treating it as externally planted.
-	keySecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      keySecretName,
-			Namespace: userNamespace,
-			OwnerReferences: []metav1.OwnerReference{
-				{
-					APIVersion:         authv1alpha1.GroupVersion.String(),
-					Kind:               "User",
-					Name:               user.Name,
-					UID:                user.UID,
-					Controller:         &[]bool{true}[0],
-					BlockOwnerDeletion: &[]bool{true}[0],
-				},
-			},
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			"key.pem": newKeyPEM,
-		},
-	}
-
-	// If we have an existing secret, preserve its ResourceVersion for concurrency safety
-	if oldKeySecret != nil {
-		keySecret.ResourceVersion = oldKeySecret.ResourceVersion
-	}
-
-	err = helpers.CreateOrUpdate(ctx, rm.client, keySecret)
-	if err != nil {
-		return fmt.Errorf("failed to update key secret: %w", err)
-	}
-
-	// Update kubeconfig secret with rollback on failure and ResourceVersion checking
 	cfgSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      cfgSecretName,
-			Namespace: userNamespace,
+			Name:      fmt.Sprintf("%s-kubeconfig", username),
+			Namespace: helpers.GetKubeUserNamespace(),
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
 			"config": newKubeconfig,
 		},
 	}
-
-	// If we have an existing secret, preserve its ResourceVersion for concurrency safety
-	if oldCfgSecret != nil {
-		cfgSecret.ResourceVersion = oldCfgSecret.ResourceVersion
-	}
-
-	err = helpers.CreateOrUpdate(ctx, rm.client, cfgSecret)
-	if err != nil {
-		// Rollback key secret on kubeconfig update failure
-		logger.Error(err, "Failed to update kubeconfig secret, rolling back key secret")
-		if oldKeySecret != nil {
-			if rollbackErr := helpers.CreateOrUpdate(ctx, rm.client, oldKeySecret); rollbackErr != nil {
-				logger.Error(rollbackErr, "Failed to rollback key secret")
-			}
-		}
+	if err := helpers.CreateOrUpdate(ctx, rm.client, cfgSecret); err != nil {
 		return fmt.Errorf("failed to update kubeconfig secret: %w", err)
 	}
 
-	logger.Info("Atomic secret update completed successfully", "user", username)
+	logf.FromContext(ctx).Info("Atomic secret update completed successfully", "user", username)
 	return nil
 }
 

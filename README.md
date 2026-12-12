@@ -105,7 +105,7 @@ For production installs, see [Installation](#installation) below.
 - [x] **Declarative User CRD** — status tracking, conditions, and finalizers for clean resource lifecycles
 - [x] **Automatic Certificate Generation** — seamless integration with the Kubernetes CSR API
 - [x] **Stateful Rotation Engine** — resumable, multi-step rotation via the **Shadow Secret** pattern; survives controller restarts
-- [x] **Atomic Secret Updates** — zero-downtime credential flip with rollback on failure
+- [x] **Atomic Secret Updates**: zero-downtime credential flip in a single write to `<username>-kubeconfig`, applied entirely or not at all
 - [x] **Dynamic RBAC Reconciliation** — automatic RoleBinding and ClusterRoleBinding management
 - [x] **Mutating & Validating Webhooks** — TLS-secured via cert-manager CA injection
 - [x] **Configurable CSR Signer** — point KubeUser at a custom signer whose CA the API server trusts for client auth

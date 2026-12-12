@@ -220,6 +220,57 @@ func TestIsOwnedByUser(t *testing.T) {
 	}
 }
 
+// TestIsControlledByUser pins the provenance check of the pending-key Secret.
+// Each rejected row is an object the controller's Secret watch would not map
+// to this User (no controller flag) or that names a different owner, so
+// accepting it would let a Secret sit at a trusted name without ever waking
+// the reconciler.
+func TestIsControlledByUser(t *testing.T) {
+	user := &authv1alpha1.User{ObjectMeta: metav1.ObjectMeta{Name: "alice", UID: types.UID("legit-uid-1234")}}
+	ref := func(mutate func(*metav1.OwnerReference)) []metav1.OwnerReference {
+		isController := true
+		r := metav1.OwnerReference{
+			APIVersion: authv1alpha1.GroupVersion.String(),
+			Kind:       "User",
+			Name:       "alice",
+			UID:        "legit-uid-1234",
+			Controller: &isController,
+		}
+		if mutate != nil {
+			mutate(&r)
+		}
+		return []metav1.OwnerReference{r}
+	}
+	secret := func(refs []metav1.OwnerReference) metav1.Object {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{OwnerReferences: refs}}
+	}
+
+	tests := []struct {
+		name string
+		obj  metav1.Object
+		user *authv1alpha1.User
+		want bool
+	}{
+		{name: "complete controller reference", obj: secret(ref(nil)), user: user, want: true},
+		{name: "no owner references", obj: secret(nil), user: user, want: false},
+		{name: "owner but not controller", obj: secret(ref(func(r *metav1.OwnerReference) { r.Controller = nil })), user: user, want: false},
+		{name: "controller flag false", obj: secret(ref(func(r *metav1.OwnerReference) { f := false; r.Controller = &f })), user: user, want: false},
+		{name: "other UID", obj: secret(ref(func(r *metav1.OwnerReference) { r.UID = "other-uid" })), user: user, want: false},
+		{name: "other name", obj: secret(ref(func(r *metav1.OwnerReference) { r.Name = "bob" })), user: user, want: false},
+		{name: "other kind", obj: secret(ref(func(r *metav1.OwnerReference) { r.Kind = "Deployment" })), user: user, want: false},
+		{name: "other API group", obj: secret(ref(func(r *metav1.OwnerReference) { r.APIVersion = "example.com/v1" })), user: user, want: false},
+		{name: "nil object", obj: nil, user: user, want: false},
+		{name: "nil user", obj: secret(ref(nil)), user: nil, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsControlledByUser(tt.obj, tt.user); got != tt.want {
+				t.Errorf("IsControlledByUser() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestEmailPatternMatchesCRDs guards the two copies of the spec.email rule:
 // the CEL expression in the CRD schema and EmailPattern used by the webhook.
 // It reads both the generated CRD and the hand-synced Helm copy, so a Helm
