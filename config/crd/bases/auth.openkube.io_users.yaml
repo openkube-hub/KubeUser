@@ -35,6 +35,11 @@ spec:
       jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
+    - description: Self-service bootstrap phase
+      jsonPath: .status.bootstrapPhase
+      name: Bootstrap
+      priority: 1
+      type: string
     - description: Status message
       jsonPath: .status.message
       name: Message
@@ -125,6 +130,29 @@ spec:
                 maxLength: 63
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
+              email:
+                description: |-
+                  Email is the address the self-service bootstrap link is sent to.
+                  Optional: when omitted, no bootstrap email is sent. To clear it, remove
+                  the field; an empty string is rejected.
+
+                  Only a single plain ASCII address is accepted, such as user@example.com:
+                  a local part of letters, digits, "_", "+", "-" and single dots that
+                  starts with a letter, digit or "_", and a domain of at least two labels
+                  whose last label starts with a letter and has at least two characters.
+                  Display names, quotes, whitespace, IP literals and non-ASCII characters
+                  are rejected. Write internationalized domains in their punycode (xn--)
+                  form.
+
+                  The address is personal data, stored in plain text and readable by
+                  anyone who can read User objects.
+                maxLength: 254
+                type: string
+                x-kubernetes-validations:
+                - message: must be a single plain ASCII email address such as user@example.com,
+                    with at most 64 characters before the @
+                  rule: self.matches('^[A-Za-z0-9_][A-Za-z0-9_+-]*([.][A-Za-z0-9_+-]+)*@([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?[.])+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])$')
+                    && self.indexOf('@') <= 64
               roles:
                 description: |-
                   Roles is a list of namespace-scoped Role bindings. Uniqueness per
@@ -171,6 +199,22 @@ spec:
           status:
             description: UserStatus defines the observed state of User
             properties:
+              bootstrapPhase:
+                description: |-
+                  BootstrapPhase is the state of the self-service kubeconfig bootstrap
+                  flow. Empty until the bootstrap controller sets it.
+                enum:
+                - NotConfigured
+                - Pending
+                - Sent
+                - Consumed
+                type: string
+              bootstrapTokenExpiresAt:
+                description: |-
+                  BootstrapTokenExpiresAt is when the current bootstrap token stops being
+                  redeemable. Metadata only: the token itself is never stored in status.
+                format: date-time
+                type: string
               conditions:
                 description: Conditions follow Kubernetes conventions for detailed
                   status

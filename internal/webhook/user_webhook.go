@@ -123,6 +123,10 @@ func (w *UserWebhook) ValidateCreate(ctx context.Context, obj runtime.Object) (a
 		return nil, err
 	}
 
+	if err := helpers.ValidateEmail(user.Spec.Email); err != nil {
+		return nil, err
+	}
+
 	return nil, nil
 }
 
@@ -169,6 +173,10 @@ func (w *UserWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj runtime
 	}
 
 	if err := helpers.ValidateDefaultNamespace(newUser.Spec.DefaultNamespace); err != nil {
+		return nil, err
+	}
+
+	if err := helpers.ValidateEmail(newUser.Spec.Email); err != nil {
 		return nil, err
 	}
 
