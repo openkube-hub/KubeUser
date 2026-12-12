@@ -611,6 +611,12 @@ func (rm *RotationManager) ensureCSRApprovedAndGetCert(ctx context.Context, csrN
 		return false, nil, nil
 	}
 
+	// The shadow Secret stays, so the next pass requests a certificate for
+	// the same key instead of pairing it with a certificate of another one.
+	if err := helpers.DiscardCSRUnlessCertificateMatchesKey(ctx, rm.client, csr, expectedKeyPEM); err != nil {
+		return false, nil, err
+	}
+
 	logger.Info("CSR approved and certificate available", "csrName", csrName)
 	return true, csr.Status.Certificate, nil
 }
