@@ -344,7 +344,7 @@ func RemoveString(slice []string, s string) []string {
 
 // IsOwnedByUser reports whether obj carries an OwnerReference whose Kind is
 // "User" and whose UID matches the given User. Used as a trust check on
-// resources with deterministic names (shadow Secret, key Secret) so a resource
+// resources with deterministic names (shadow Secret, pending-key Secret) so a resource
 // planted by someone other than the operator is not silently resumed from.
 func IsOwnedByUser(obj metav1.Object, user *authv1alpha1.User) bool {
 	if obj == nil || user == nil {
