@@ -720,6 +720,121 @@ func TestEnsureCertKubeconfig_NearExpiryRotationEndsPass(t *testing.T) {
 	}
 }
 
+// TestEnsureCertKubeconfig_NearExpiryRotationDiscardsParkedPendingKey is the
+// regression guard for key planting on the near-expiry reissue. The expiry is
+// public in status, so a Secret holding a foreign key can be parked at
+// alice-issuance-temp just before the pass that deletes the kubeconfig. It
+// carries a complete controller reference, the best forgery available to
+// someone who can create Secrets. That pass must remove it, otherwise the
+// following pass resumes from it and alice's new certificate is issued for a
+// key somebody else holds.
+func TestEnsureCertKubeconfig_NearExpiryRotationDiscardsParkedPendingKey(t *testing.T) {
+	cfgSecret, _ := issuedKubeconfig(t, time.Now().Add(time.Hour))
+	plantedPEM, _ := makeKeyPEM(t)
+	planted := keySecret("alice-issuance-temp", userControllerRef(testUserUID), map[string][]byte{"key.pem": plantedPEM})
+	rec := &callRecorder{}
+	cli := newRecordingClient(t, rec, cfgSecret, planted,
+		&certv1.CertificateSigningRequest{ObjectMeta: metav1.ObjectMeta{Name: "alice-csr"}})
+	user := aliceUser()
+
+	statusChanged, requeue, err := ensureCert(cli, user)
+	if err != nil || statusChanged || !requeue {
+		t.Fatalf("rotation pass = (%v, %v, %v), want (false, true, nil)", statusChanged, requeue, err)
+	}
+	if getSecret(t, cli, "alice-issuance-temp") != nil {
+		t.Fatal("the Secret parked at the pending-key name survived the pass that deleted the kubeconfig")
+	}
+
+	for pass := 1; pass <= 3; pass++ { // new key and CSR, approval, wait for the signer
+		if gotKey, _ := requeuePass(t, cli, user); bytes.Equal(gotKey, plantedPEM) {
+			t.Fatalf("issuance pass %d resumed from the planted key", pass)
+		}
+	}
+	signApprovedCSR(t, cli)
+	if _, _, err := ensureCert(cli, user); err != nil {
+		t.Fatalf("issuing pass: %v", err)
+	}
+	if _, gotKey := kubeconfigCredential(t, cli); bytes.Equal(gotKey, plantedPEM) {
+		t.Fatal("the reissued kubeconfig holds the planted key")
+	}
+}
+
+// TestEnsureCertKubeconfig_NearExpiryKeepsKubeconfigUntilPendingKeyIsCleared
+// guards the order of the two deletes. If the kubeconfig went first and the
+// pending-key delete then failed, the next pass would find no kubeconfig and
+// resume from whatever was parked at the pending name.
+func TestEnsureCertKubeconfig_NearExpiryKeepsKubeconfigUntilPendingKeyIsCleared(t *testing.T) {
+	cfgSecret, keyPEM := issuedKubeconfig(t, time.Now().Add(time.Hour))
+	plantedPEM, _ := makeKeyPEM(t)
+	planted := keySecret("alice-issuance-temp", userControllerRef(testUserUID), map[string][]byte{"key.pem": plantedPEM})
+	rec := &callRecorder{failDelete: map[string]bool{"alice-issuance-temp": true}}
+	cli := newRecordingClient(t, rec, cfgSecret, planted)
+
+	_, requeue, err := ensureCert(cli, aliceUser())
+	if err == nil || requeue {
+		t.Fatalf("rotation pass = (requeue %v, err %v), want an error and no requeue", requeue, err)
+	}
+	if _, gotKey := kubeconfigCredential(t, cli); !bytes.Equal(gotKey, keyPEM) {
+		t.Error("kubeconfig changed although the pending key could not be cleared")
+	}
+	if containsName(rec.deletes, "alice-kubeconfig") {
+		t.Errorf("Delete calls = %v, the kubeconfig must not be deleted before the pending key is cleared", rec.deletes)
+	}
+}
+
+// TestEnsureCertKubeconfig_RejectsCertificateOfAnotherKey guards the last
+// check before the kubeconfig is written. A CSR read under the deterministic
+// name can carry a certificate that was signed for a different key (a leftover
+// of an earlier attempt served by a lagging cache). Writing it next to the
+// pending key would produce a kubeconfig that cannot authenticate while the
+// User reports Active. The pass must fail, discard that CSR, keep the key, and
+// the following passes must still converge.
+func TestEnsureCertKubeconfig_RejectsCertificateOfAnotherKey(t *testing.T) {
+	rec := &callRecorder{}
+	cli := newRecordingClient(t, rec)
+	user := aliceUser()
+
+	keyPEM, _ := requeuePass(t, cli, user)
+	requeuePass(t, cli, user) // approves
+	_, otherKey := makeKeyPEM(t)
+	csr := getCSR(t, cli)
+	csr.Status.Certificate = signClientCert(t, &otherKey.PublicKey, time.Now().Add(time.Hour))
+	if err := cli.Status().Update(context.Background(), csr); err != nil {
+		t.Fatalf("store foreign certificate: %v", err)
+	}
+
+	statusChanged, requeue, err := ensureCert(cli, user)
+	if err == nil || statusChanged || requeue {
+		t.Fatalf("pass with a foreign certificate = (%v, %v, %v), want (false, false, error)", statusChanged, requeue, err)
+	}
+	if !containsSubstring(err.Error(), "does not match operator-held private key") {
+		t.Errorf("error = %v, want it to name the key mismatch", err)
+	}
+	if getSecret(t, cli, "alice-kubeconfig") != nil {
+		t.Fatal("a kubeconfig was written from a certificate that does not belong to the key")
+	}
+	if user.Status.ExpiryTime != nil {
+		t.Error("status.expiryTime was set from the rejected certificate")
+	}
+	if getCSR(t, cli) != nil {
+		t.Error("the CSR carrying the foreign certificate was not discarded")
+	}
+	if pending := getSecret(t, cli, "alice-issuance-temp"); pending == nil || !bytes.Equal(pending.Data["key.pem"], keyPEM) {
+		t.Error("the pending key was lost or replaced by the rejection")
+	}
+
+	for pass := 1; pass <= 3; pass++ { // fresh CSR, approval, wait for the signer
+		requeuePass(t, cli, user)
+	}
+	signApprovedCSR(t, cli)
+	if _, _, err := ensureCert(cli, user); err != nil {
+		t.Fatalf("issuing pass after the rejection: %v", err)
+	}
+	if _, gotKey := kubeconfigCredential(t, cli); !bytes.Equal(gotKey, keyPEM) {
+		t.Error("issuance after the rejection did not finish with the original pending key")
+	}
+}
+
 // Helper function to check if string contains substring
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) &&

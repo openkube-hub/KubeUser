@@ -100,6 +100,15 @@ func userOwnerRef(uid types.UID) []metav1.OwnerReference {
 	}}
 }
 
+// userControllerRef is the reference the operator itself writes: the same
+// owner, marked as the controller.
+func userControllerRef(uid types.UID) []metav1.OwnerReference {
+	refs := userOwnerRef(uid)
+	isController := true
+	refs[0].Controller = &isController
+	return refs
+}
+
 // keySecret builds a Secret in the operator namespace holding data, with the
 // given owner references (nil for an unowned Secret).
 func keySecret(name string, owners []metav1.OwnerReference, data map[string][]byte) *corev1.Secret {
@@ -219,8 +228,9 @@ func TestEnsurePendingKey_ReusesExistingKey(t *testing.T) {
 
 // TestEnsurePendingKey_RejectsUntrustedSecret is the regression guard for the
 // initial-issuance variant of issue #115 at the new Secret name. A Secret
-// planted at alice-issuance-temp (no owner, or another User's UID) must never
-// become the key of alice's certificate, and an owned Secret without a usable
+// planted at alice-issuance-temp (no owner, another User's UID, or an owner
+// reference that is not the controller reference and so never wakes the
+// reconciler) must never become the key of alice's certificate, and an owned Secret without a usable
 // key must not wedge issuance: each is deleted, reported, and the following
 // pass starts over with a key the operator generated.
 func TestEnsurePendingKey_RejectsUntrustedSecret(t *testing.T) {
@@ -231,10 +241,11 @@ func TestEnsurePendingKey_RejectsUntrustedSecret(t *testing.T) {
 		data    map[string][]byte
 		wantErr string
 	}{
-		{name: "unowned", owners: nil, data: map[string][]byte{"key.pem": plantedPEM}, wantErr: "not owned by user"},
-		{name: "owned by other UID", owners: userOwnerRef(otherUserUID), data: map[string][]byte{"key.pem": plantedPEM}, wantErr: "not owned by user"},
-		{name: "missing key.pem", owners: userOwnerRef(testUserUID), data: map[string][]byte{}, wantErr: "usable RSA private key"},
-		{name: "non-PEM garbage", owners: userOwnerRef(testUserUID), data: map[string][]byte{"key.pem": []byte("garbage")}, wantErr: "usable RSA private key"},
+		{name: "unowned", owners: nil, data: map[string][]byte{"key.pem": plantedPEM}, wantErr: "not controlled by user"},
+		{name: "controlled by other UID", owners: userControllerRef(otherUserUID), data: map[string][]byte{"key.pem": plantedPEM}, wantErr: "not controlled by user"},
+		{name: "owner reference without the controller flag", owners: userOwnerRef(testUserUID), data: map[string][]byte{"key.pem": plantedPEM}, wantErr: "not controlled by user"},
+		{name: "missing key.pem", owners: userControllerRef(testUserUID), data: map[string][]byte{}, wantErr: "usable RSA private key"},
+		{name: "non-PEM garbage", owners: userControllerRef(testUserUID), data: map[string][]byte{"key.pem": []byte("garbage")}, wantErr: "usable RSA private key"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

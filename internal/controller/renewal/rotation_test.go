@@ -1211,6 +1211,66 @@ func TestRotationManager_ContinueRotation_FlipFailureKeepsShadowAndCSR(t *testin
 	}
 }
 
+// TestRotationManager_ContinueRotation_RejectsCertificateOfAnotherKey guards
+// the flip against pairing the shadow key with a certificate signed for a
+// different key. The renewal CSR name is deterministic, so an approved CSR
+// left over from an interrupted rotation can be read back (from a lagging
+// cache) after a new shadow key exists. The flip must not happen: the old
+// kubeconfig stays, the shadow key stays for the retry, and the CSR that
+// carried the foreign certificate is discarded.
+func TestRotationManager_ContinueRotation_RejectsCertificateOfAnotherKey(t *testing.T) {
+	t.Setenv("KUBEUSER_NAMESPACE", "kubeuser")
+	ctx := context.Background()
+
+	var writes []secretWrite
+	oldConfig := []byte("old-kubeconfig-still-valid")
+	cli := newFlipClient(t, recordSecretWrites(&writes, nil),
+		kubeuserSecret("alice-kubeconfig", map[string][]byte{"config": oldConfig}),
+	)
+	rm := NewRotationManager(cli, record.NewFakeRecorder(100), "kubernetes.io/kube-apiserver-client", "", nil)
+	user := flipUser()
+
+	if err := rm.createShadowSecretForRotation(ctx, user); err != nil {
+		t.Fatalf("createShadowSecretForRotation: %v", err)
+	}
+	shadow := getKubeuserSecret(t, cli, "alice-rotation-temp")
+	shadowKeyPEM := shadow.Data["key.pem"]
+	csrName := shadow.Annotations[authv1alpha1.CSRNameAnnotation]
+	csr, err := rm.ensureCSRExists(ctx, user, csrName, user.Name, shadowKeyPEM, time.Hour)
+	if err != nil {
+		t.Fatalf("ensureCSRExists: %v", err)
+	}
+	otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate foreign key: %v", err)
+	}
+	csr.Status.Certificate = selfSignedCertPEM(t, otherKey, "leftover-of-an-earlier-attempt")
+	csr.Status.Conditions = []certv1.CertificateSigningRequestCondition{{
+		Type: certv1.CertificateApproved, Status: corev1.ConditionTrue, Reason: "TestApproved",
+	}}
+	if err := cli.Status().Update(ctx, csr); err != nil {
+		t.Fatalf("approve and sign CSR: %v", err)
+	}
+	writes = nil
+
+	_, _, err = rm.continueRotationFromShadow(ctx, user, shadow, time.Hour, false)
+	if err == nil || !strings.Contains(err.Error(), "does not match operator-held private key") {
+		t.Fatalf("continueRotationFromShadow error = %v, want the key mismatch", err)
+	}
+	if got := getKubeuserSecret(t, cli, "alice-kubeconfig").Data["config"]; !bytes.Equal(got, oldConfig) {
+		t.Errorf("kubeconfig was flipped to a certificate that does not belong to the shadow key")
+	}
+	if len(writes) != 0 {
+		t.Errorf("Secret writes during the rejected pass = %+v, want none", writes)
+	}
+	if got := getKubeuserSecret(t, cli, "alice-rotation-temp").Data["key.pem"]; !bytes.Equal(got, shadowKeyPEM) {
+		t.Errorf("shadow key changed during the rejected pass")
+	}
+	if err := cli.Get(ctx, client.ObjectKey{Name: csrName}, &certv1.CertificateSigningRequest{}); !apierrors.IsNotFound(err) {
+		t.Errorf("CSR %s after the rejection: get err = %v, want NotFound so the next pass requests a new certificate", csrName, err)
+	}
+}
+
 // TestRotationManager_AtomicSecretUpdate_PreservesDefaultNamespace guards that a
 // rotated kubeconfig keeps spec.defaultNamespace as its context namespace. If
 // the flip ever rebuilds the kubeconfig with a hardcoded namespace, every
