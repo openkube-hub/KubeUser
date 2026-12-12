@@ -1,6 +1,8 @@
 package helpers
 
 import (
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -266,5 +268,32 @@ func TestIsControlledByUser(t *testing.T) {
 				t.Errorf("IsControlledByUser() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestEmailPatternMatchesCRDs guards the two copies of the spec.email rule:
+// the CEL expression in the CRD schema and EmailPattern used by the webhook.
+// It reads both the generated CRD and the hand-synced Helm copy, so a Helm
+// CRD whose spec.email rule is stale fails here too.
+func TestEmailPatternMatchesCRDs(t *testing.T) {
+	for _, path := range []string{
+		"../../../config/crd/bases/auth.openkube.io_users.yaml",
+		"../../../helm/kubeuser/templates/crd.yaml",
+	} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		// YAML folds the long rule over several lines; undo that.
+		crd := strings.Join(strings.Fields(string(raw)), " ")
+		for _, want := range []string{
+			"self.matches('" + EmailPattern + "')",
+			fmt.Sprintf("self.indexOf('@') <= %d", EmailLocalPartMaxLength),
+			fmt.Sprintf("maxLength: %d type: string x-kubernetes-validations", EmailMaxLength),
+		} {
+			if !strings.Contains(crd, want) {
+				t.Errorf("%s does not contain %q; the CRD schema and helpers.ValidateEmail have drifted", path, want)
+			}
+		}
 	}
 }

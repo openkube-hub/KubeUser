@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -88,6 +89,43 @@ func ValidateDefaultNamespace(namespace string) error {
 	}
 	if errs := validation.IsDNS1123Label(namespace); len(errs) > 0 {
 		return fmt.Errorf("spec.defaultNamespace %q is not a valid DNS-1123 label: %s", namespace, strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+const (
+	// EmailMaxLength is the RFC 5321 limit on a forward path. It mirrors the
+	// MaxLength marker on UserSpec.Email.
+	EmailMaxLength = 254
+	// EmailLocalPartMaxLength is the RFC 5321 limit on the part before the @.
+	EmailLocalPartMaxLength = 64
+	// EmailPattern is the only address grammar spec.email accepts. It must
+	// stay identical to the expression in the CEL rule on UserSpec.Email, so
+	// that the CRD schema and the webhook cannot disagree;
+	// TestEmailPatternMatchesCRDs fails when they drift.
+	EmailPattern = `^[A-Za-z0-9_][A-Za-z0-9_+-]*([.][A-Za-z0-9_+-]+)*@([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?[.])+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])$`
+)
+
+var emailRegexp = regexp.MustCompile(EmailPattern)
+
+// ValidateEmail enforces the spec.email contract: nil is valid and means no
+// address, anything else must be a single plain ASCII address. The grammar is
+// deliberately narrower than RFC 5322 because the value ends up in mail
+// headers and links; it can be widened later without invalidating stored
+// objects, but not narrowed.
+//
+// The error never contains the address, so callers may put it in status, events
+// or logs without leaking personal data. Code that sends mail must call this
+// again before use: a stored value can predate a rule change.
+func ValidateEmail(email *string) error {
+	if email == nil {
+		return nil
+	}
+	v := *email
+	if len(v) > EmailMaxLength || strings.IndexByte(v, '@') > EmailLocalPartMaxLength || !emailRegexp.MatchString(v) {
+		return fmt.Errorf("spec.email is not a valid email address: expected a single plain ASCII address such as "+
+			"user@example.com, at most %d characters with at most %d before the @",
+			EmailMaxLength, EmailLocalPartMaxLength)
 	}
 	return nil
 }

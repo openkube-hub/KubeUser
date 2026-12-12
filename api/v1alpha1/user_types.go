@@ -77,6 +77,28 @@ type UserSpec struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	DefaultNamespace string `json:"defaultNamespace,omitempty"`
 
+	// Email is the address the self-service bootstrap link is sent to.
+	// Optional: when omitted, no bootstrap email is sent. To clear it, remove
+	// the field; an empty string is rejected.
+	//
+	// Only a single plain ASCII address is accepted, such as user@example.com:
+	// a local part of letters, digits, "_", "+", "-" and single dots that
+	// starts with a letter, digit or "_", and a domain of at least two labels
+	// whose last label starts with a letter and has at least two characters.
+	// Display names, quotes, whitespace, IP literals and non-ASCII characters
+	// are rejected. Write internationalized domains in their punycode (xn--)
+	// form.
+	//
+	// The address is personal data, stored in plain text and readable by
+	// anyone who can read User objects. Once the bootstrap flow ships, whoever
+	// can create or update a User decides where that user's credential link is
+	// sent, so grant write access to Users as carefully as access to the
+	// credentials themselves.
+	// +optional
+	// +kubebuilder:validation:MaxLength=254
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[A-Za-z0-9_][A-Za-z0-9_+-]*([.][A-Za-z0-9_+-]+)*@([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?[.])+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])$') && self.indexOf('@') <= 64",message="must be a single plain ASCII email address such as user@example.com, with at most 64 characters before the @"
+	Email *string `json:"email,omitempty"`
+
 	// Roles is a list of namespace-scoped Role bindings. Uniqueness per
 	// (namespace, kind, role) is enforced by the webhook and controller via
 	// RoleSpec.BindingKey — a composite key can't be a CRD listMapKey, so it
@@ -130,6 +152,21 @@ const (
 	RotationStepFinalizing           RotationStep = "Finalizing"
 )
 
+// BootstrapPhase is the state of the self-service kubeconfig bootstrap flow.
+// The enum must list every value any controller version has ever written, for
+// the same reason as UserPhase: ship a new value in the CRD before shipping a
+// controller that writes it. To clear the field, omit it; an explicit empty
+// string is not a member of the enum and is rejected.
+// +kubebuilder:validation:Enum=NotConfigured;Pending;Sent;Consumed
+type BootstrapPhase string
+
+const (
+	BootstrapPhaseNotConfigured BootstrapPhase = "NotConfigured"
+	BootstrapPhasePending       BootstrapPhase = "Pending"
+	BootstrapPhaseSent          BootstrapPhase = "Sent"
+	BootstrapPhaseConsumed      BootstrapPhase = "Consumed"
+)
+
 // UserStatus defines the observed state of User
 type UserStatus struct {
 	// ExpiryTime is the certificate's NotAfter time.
@@ -164,6 +201,16 @@ type UserStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxItems=10
 	RenewalHistory []RenewalAttempt `json:"renewalHistory,omitempty"`
+
+	// BootstrapPhase is the state of the self-service kubeconfig bootstrap
+	// flow. Empty until the bootstrap controller sets it.
+	// +optional
+	BootstrapPhase BootstrapPhase `json:"bootstrapPhase,omitempty"`
+
+	// BootstrapTokenExpiresAt is when the current bootstrap token stops being
+	// redeemable. Metadata only: the token itself is never stored in status.
+	// +optional
+	BootstrapTokenExpiresAt *metav1.Time `json:"bootstrapTokenExpiresAt,omitempty"`
 }
 
 // RenewalAttempt tracks a single renewal attempt
@@ -195,6 +242,7 @@ type RenewalAttempt struct {
 // +kubebuilder:printcolumn:name="Expiry",type="string",JSONPath=".status.expiryTime",description="Certificate expiry time"
 // +kubebuilder:printcolumn:name="NextRenewal",type="string",JSONPath=".status.nextRenewalAt",description="Next renewal time"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp",description="Time since the user was created"
+// +kubebuilder:printcolumn:name="Bootstrap",type="string",JSONPath=".status.bootstrapPhase",description="Self-service bootstrap phase",priority=1
 // +kubebuilder:printcolumn:name="Message",type="string",JSONPath=".status.message",description="Status message",priority=1
 
 // User is the Schema for the users API
