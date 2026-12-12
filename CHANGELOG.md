@@ -25,7 +25,9 @@ for those releases are on the
 - **Downgrading to v0.2.0** recreates a `<user>-key` Secret holding a new key
   unrelated to the one in the kubeconfig. This is harmless: the existing
   kubeconfig keeps working, and the next rotation on v0.2.0 overwrites both
-  Secrets with a matching pair.
+  Secrets with a matching pair. A User that was in the middle of its first
+  issuance at the time of the downgrade can keep an unused
+  `<user>-issuance-temp` Secret, which is safe to delete by hand.
 
 ### Changed
 - **The private key is stored in one Secret instead of two.** Initial issuance
@@ -36,7 +38,9 @@ for those releases are on the
   Users deleted before their first reconcile on this version; this also removes
   a Secret the migration left in place. The name `<user>-issuance-temp` in the
   operator namespace is reserved: the controller deletes anything it finds
-  there that is not the pending key of an issuance in progress. See #101.
+  there that is not the pending key of an issuance in progress, including in
+  the pass that removes an expiring kubeconfig for reissue. A pending key is
+  only accepted when the User is its controller owner. See #101.
 
 ### Fixed
 - **The rotation flip is a single atomic write.** Rotation used to update
@@ -52,6 +56,21 @@ for those releases are on the
   failed the User until someone deleted it by hand. `<user>-key` is no longer
   read as a key source: a leftover that holds the same key as the kubeconfig is
   deleted, and any other one is ignored. See #101.
+- **A missing `<user>-kubeconfig` is reissued instead of failing every
+  reconcile.** When the kubeconfig Secret was absent while
+  `status.expiryTime` was still set (the Secret was deleted out of band, or
+  removed by the near-expiry reissue of a User with `autoRenew: false`), the
+  TTL check panicked with an integer division by zero on every pass. With the
+  default `renewBefore` the User stayed without a kubeconfig until the old
+  certificate was within four days of expiry. The check now skips a missing
+  kubeconfig and issuance recreates it.
+- **A certificate is checked against the private key before the kubeconfig is
+  written.** Issuance and rotation read the signed certificate from a CSR with
+  a deterministic name. A leftover CSR of an interrupted attempt could be
+  paired with a newer key, producing a kubeconfig that cannot authenticate
+  while the User reports `Active`. A certificate whose public key does not
+  match is now rejected, its CSR is deleted, and the next reconcile requests a
+  new one for the same key.
 
 ## [0.2.0] - 2026-12-02
 

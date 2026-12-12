@@ -76,7 +76,9 @@ csr = certv1.CertificateSigningRequest{
 Once issued, the private key lives in exactly one place: the `client-key-data`
 field of the kubeconfig in `{username}-kubeconfig`. There is no separate key
 secret. If `{username}-kubeconfig` is deleted out of band, the controller
-issues a new credential with a newly generated key.
+issues a new credential with a newly generated key on its next periodic
+reconcile of that User. The secret is not watched for the User, so the
+deletion itself does not trigger a reconcile.
 
 #### Resource Cleanup
 
