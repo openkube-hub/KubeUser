@@ -16,9 +16,14 @@ for those releases are on the
   the `User` CRD. `helm upgrade` updates the CRD automatically while
   `crds.install: true` (the default). With `crds.install: false`, kustomize
   (`kubectl apply -k config/default`) or `make install`, apply the new CRD
-  first, otherwise the API server prunes the new fields on write. A controller from an earlier release does not know `spec.email`
-  and removes it from any User it updates, so an address set during the
-  rollout, or present when you roll back, can be lost without an error.
+  first, otherwise the API server prunes the new fields on write. A controller
+  from an earlier release does not know the new fields. It removes
+  `spec.email` from a User when it adds the finalizer, which affects Users
+  created while an old controller is still running (during the rollout or
+  after a rollback), and it clears `status.bootstrapPhase` and
+  `status.bootstrapTokenExpiresAt` on every status write. Both happen without
+  an error. Nothing writes the status fields in this release, so today only
+  the address can be lost.
 
 ### Added
 - **`spec.email`, `status.bootstrapPhase` and

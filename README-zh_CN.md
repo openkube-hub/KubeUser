@@ -300,7 +300,7 @@ kubectl --kubeconfig /tmp/kubeconfig get pods -n dev
 | `spec.auth.autoRenew` | `boolean` | 否 | 是否启用自动续期(默认 `true`) |
 | `spec.auth.renewBefore` | `string` | 否 | 到期前多久开始续期。不能超过 TTL 的 90% |
 | `spec.defaultNamespace` | `string` | 否 | 生成的 kubeconfig 上下文所使用的命名空间(默认 `default`)。必须是 DNS-1123 标签,命名空间无需已存在。修改后会直接更新现有 kubeconfig,无需重新签发证书 |
-| `spec.email` | `string` | 否 | 自助引导(bootstrap)链接的接收邮箱。为规划中的引导流程预留([#111](https://github.com/openkube-hub/KubeUser/issues/111)),目前设置后不产生任何效果。必须是单个纯 ASCII 地址,例如 `user@example.com`(不允许显示名、引号、空格、IP 字面量或非 ASCII 字符;本地部分必须以字母、数字或 `_` 开头),总长不超过 254 个字符,`@` 之前不超过 64 个字符。删除该字段即可清除。以明文存储,任何能读取 User 对象的人都可以看到 |
+| `spec.email` | `string` | 否 | 自助引导(bootstrap)链接的接收邮箱。为规划中的引导流程预留([#111](https://github.com/openkube-hub/KubeUser/issues/111)),目前设置后不产生任何效果。必须是单个纯 ASCII 地址,例如 `user@example.com`(不允许显示名、引号、空格、IP 字面量或非 ASCII 字符;本地部分必须以字母、数字或 `_` 开头),总长不超过 254 个字符,`@` 之前不超过 64 个字符。删除该字段即可清除。以明文存储,任何能读取 User 对象的人都可以看到。引导流程上线后,能创建或更新 User 的人即可决定该用户凭据链接的发送地址 |
 | `spec.roles` | `[]RoleSpec` | 否 | 命名空间级角色绑定 |
 | `spec.roles[].namespace` | `string` | 是 | 目标命名空间 |
 | `spec.roles[].existingRole` | `string` | 是(或 `existingClusterRole`) | 同命名空间下已存在的 Role |

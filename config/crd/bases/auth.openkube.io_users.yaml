@@ -145,7 +145,10 @@ spec:
                   form.
 
                   The address is personal data, stored in plain text and readable by
-                  anyone who can read User objects.
+                  anyone who can read User objects. Once the bootstrap flow ships, whoever
+                  can create or update a User decides where that user's credential link is
+                  sent, so grant write access to Users as carefully as access to the
+                  credentials themselves.
                 maxLength: 254
                 type: string
                 x-kubernetes-validations:

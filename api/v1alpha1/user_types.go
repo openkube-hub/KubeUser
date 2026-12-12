@@ -90,7 +90,10 @@ type UserSpec struct {
 	// form.
 	//
 	// The address is personal data, stored in plain text and readable by
-	// anyone who can read User objects.
+	// anyone who can read User objects. Once the bootstrap flow ships, whoever
+	// can create or update a User decides where that user's credential link is
+	// sent, so grant write access to Users as carefully as access to the
+	// credentials themselves.
 	// +optional
 	// +kubebuilder:validation:MaxLength=254
 	// +kubebuilder:validation:XValidation:rule="self.matches('^[A-Za-z0-9_][A-Za-z0-9_+-]*([.][A-Za-z0-9_+-]+)*@([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?[.])+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])$') && self.indexOf('@') <= 64",message="must be a single plain ASCII email address such as user@example.com, with at most 64 characters before the @"
