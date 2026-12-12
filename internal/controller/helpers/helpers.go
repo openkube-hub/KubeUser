@@ -358,6 +358,26 @@ func IsOwnedByUser(obj metav1.Object, user *authv1alpha1.User) bool {
 	return false
 }
 
+// IsControlledByUser reports whether the controller owner reference of obj
+// names exactly this User: API group and version, kind, name and UID. It is
+// stricter than IsOwnedByUser on purpose. The controller only watches Secrets
+// through their controller owner reference, so an object that passes this
+// check always wakes the reconciler when it appears, while one that merely
+// lists the User among its owners could sit unnoticed until the next timer.
+// Like IsOwnedByUser it is a provenance check, not authentication: a party
+// that can create the object can also write this reference.
+func IsControlledByUser(obj metav1.Object, user *authv1alpha1.User) bool {
+	if obj == nil || user == nil {
+		return false
+	}
+	ref := metav1.GetControllerOf(obj)
+	return ref != nil &&
+		ref.APIVersion == authv1alpha1.GroupVersion.String() &&
+		ref.Kind == "User" &&
+		ref.Name == user.Name &&
+		ref.UID == user.UID
+}
+
 // SemanticTimePtrMatch compares two *metav1.Time pointers safely, handling nil cases.
 // Returns true if both pointers are semantically equal (both nil or both point to equal times).
 func SemanticTimePtrMatch(a, b *metav1.Time) bool {

@@ -88,8 +88,8 @@ func loadPendingKey(ctx context.Context, r client.Client, secret *corev1.Secret,
 // pendingKeyRejection explains why a pending-key Secret must not be used, or
 // returns "" when it is trustworthy.
 func pendingKeyRejection(secret *corev1.Secret, user *authv1alpha1.User) string {
-	if !helpers.IsOwnedByUser(secret, user) {
-		return fmt.Sprintf("is not owned by user %s (uid=%s), refusing potentially planted key material", user.Name, user.UID)
+	if !helpers.IsControlledByUser(secret, user) {
+		return fmt.Sprintf("is not controlled by user %s (uid=%s), refusing potentially planted key material", user.Name, user.UID)
 	}
 	if !isRSAPrivateKeyPEM(secret.Data[keySecretDataKey]) {
 		return "does not hold a usable RSA private key"

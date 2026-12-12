@@ -186,6 +186,15 @@ func handleCertificateRotation(ctx context.Context, r client.Client, cfgSecretNa
 
 	logger := logf.FromContext(ctx)
 	logger.Info("Certificate needs rotation, cleaning up existing resources", "user", username)
+	// Whatever sits at the pending-key name now was put there while the
+	// kubeconfig held the key, so it is not this reissue's key. Remove it
+	// before the kubeconfig goes: once the kubeconfig is gone the next pass
+	// resumes from the pending key, and a Secret parked there in advance
+	// would become the User's credential. A failure ends the pass with the
+	// kubeconfig still in place.
+	if err := removePendingKey(ctx, r, username); err != nil {
+		return false, fmt.Errorf("failed to clear the pending key before reissue: %w", err)
+	}
 	if err := cleanupCertificateResources(ctx, r, cfgSecretName, csrName); err != nil {
 		return false, fmt.Errorf("failed to cleanup certificate resources: %w", err)
 	}
@@ -270,6 +279,10 @@ func ensureSignedCertificate(ctx context.Context, r client.Client, user *authv1a
 		logger := logf.FromContext(ctx)
 		logger.Info("Waiting for certificate to be issued", "csr", csrName)
 		return nil, true, nil
+	}
+
+	if err := helpers.DiscardCSRUnlessCertificateMatchesKey(ctx, r, csr, keyPEM); err != nil {
+		return nil, false, err
 	}
 
 	logger := logf.FromContext(ctx)
