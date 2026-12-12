@@ -9,6 +9,69 @@ for those releases are on the
 
 ## [Unreleased]
 
+### Upgrade notes
+- **The `<user>-key` Secret is gone; read the private key from the
+  kubeconfig.** The key now lives only in `<user>-kubeconfig`, as the
+  `client-key-data` of the kubeconfig under the `config` data key. Anything
+  that read `key.pem` from `<user>-key` must read `client-key-data` instead.
+  After the upgrade, the first reconcile of each User whose kubeconfig exists
+  deletes a leftover `<user>-key`, but only when that Secret is owned by the
+  User or holds the same key as the kubeconfig; any other Secret at that name
+  is left in place and logged. The upgrade does not rewrite
+  `<user>-kubeconfig`: certificates and keys already handed out stay valid.
+- **Deleting `<user>-kubeconfig` out of band now yields a new key.** The
+  controller still reissues the credential, but with no second copy of the key
+  to reuse it generates a fresh one.
+- **Downgrading to v0.2.0** recreates a `<user>-key` Secret holding a new key
+  unrelated to the one in the kubeconfig. This is harmless: the existing
+  kubeconfig keeps working, and the next rotation on v0.2.0 overwrites both
+  Secrets with a matching pair. A User that was in the middle of its first
+  issuance at the time of the downgrade can keep an unused
+  `<user>-issuance-temp` Secret, which is safe to delete by hand.
+
+### Changed
+- **The private key is stored in one Secret instead of two.** Initial issuance
+  no longer writes `<user>-key`. While the CSR is created, approved and signed,
+  the key is held in a transient `<user>-issuance-temp` Secret (owned by the
+  User) that is deleted as soon as `<user>-kubeconfig` is written. The
+  finalizer still deletes a `<user>-key` by name for one more release, to cover
+  Users deleted before their first reconcile on this version; this also removes
+  a Secret the migration left in place. The name `<user>-issuance-temp` in the
+  operator namespace is reserved: the controller deletes anything it finds
+  there that is not the pending key of an issuance in progress, including in
+  the pass that removes an expiring kubeconfig for reissue. A pending key is
+  only accepted when the User is its controller owner. See #101.
+
+### Fixed
+- **The rotation flip is a single atomic write.** Rotation used to update
+  `<user>-key` and then `<user>-kubeconfig`, with a best-effort rollback if the
+  second write failed, so a crash between the two could leave the Secrets
+  holding different keys. The flip now updates only `<user>-kubeconfig`, which
+  the API server applies entirely or not at all; there is no rollback path, and
+  a failed write is retried on the next reconcile with the same key and
+  certificate. See #101.
+- **An unowned leftover `<user>-key` no longer blocks reconciliation.**
+  Releases before v0.1.0 wrote `<user>-key` without an owner reference, and
+  since v0.1.0 such a Secret was refused as untrusted on every reconcile, which
+  failed the User until someone deleted it by hand. `<user>-key` is no longer
+  read as a key source: a leftover that holds the same key as the kubeconfig is
+  deleted, and any other one is ignored. See #101.
+- **A missing `<user>-kubeconfig` is reissued instead of failing every
+  reconcile.** When the kubeconfig Secret was absent while
+  `status.expiryTime` was still set (the Secret was deleted out of band, or
+  removed by the near-expiry reissue of a User with `autoRenew: false`), the
+  TTL check panicked with an integer division by zero on every pass. With the
+  default `renewBefore` the User stayed without a kubeconfig until the old
+  certificate was within four days of expiry. The check now skips a missing
+  kubeconfig and issuance recreates it.
+- **A certificate is checked against the private key before the kubeconfig is
+  written.** Issuance and rotation read the signed certificate from a CSR with
+  a deterministic name. A leftover CSR of an interrupted attempt could be
+  paired with a newer key, producing a kubeconfig that cannot authenticate
+  while the User reports `Active`. A certificate whose public key does not
+  match is now rejected, its CSR is deleted, and the next reconcile requests a
+  new one for the same key.
+
 ## [0.2.0] - 2026-12-02
 
 ### Upgrade notes

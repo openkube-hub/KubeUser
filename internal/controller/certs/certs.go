@@ -9,7 +9,6 @@ package certs
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -62,41 +61,86 @@ func EnsureCertKubeconfigWithDuration(ctx context.Context, r client.Client, user
 	}
 
 	username := user.Name
-	userNamespace := helpers.GetKubeUserNamespace()
-	keySecretName := fmt.Sprintf("%s-key", username)
 	cfgSecretName := fmt.Sprintf("%s-kubeconfig", username)
 	csrName := fmt.Sprintf("%s-csr", username)
 
 	// Stage 1: Verify namespace exists
-	if err := ensureNamespace(ctx, r, userNamespace); err != nil {
+	if err := ensureNamespace(ctx, r, helpers.GetKubeUserNamespace()); err != nil {
 		return false, false, err
 	}
 
-	// Stage 2: Handle certificate rotation if needed
-	if err := handleCertificateRotation(ctx, r, cfgSecretName, csrName, username, duration); err != nil {
+	// Stage 2: Handle certificate rotation if needed. The cleanup deletes the
+	// kubeconfig; end the pass there, because the cached read that follows
+	// could still return the Secret that was just deleted and mistake it for
+	// an issued credential.
+	rotated, err := handleCertificateRotation(ctx, r, cfgSecretName, csrName, username, duration)
+	if err != nil {
 		return false, false, err
 	}
+	if rotated {
+		return false, true, nil
+	}
 
-	// Stage 3: Ensure private key exists
-	keyPEM, err := ensurePrivateKey(ctx, r, user, keySecretName, userNamespace)
+	// Stage 3: An existing kubeconfig is the issued credential and the only
+	// home of the private key; nothing is issued.
+	exists, requeue, err := reconcileExistingKubeconfig(ctx, r, user, cfgSecretName)
+	if err != nil || exists {
+		return false, requeue, err
+	}
+
+	// Stage 4: Issue the credential.
+	return issueKubeconfig(ctx, r, user, csrName, duration, signerName, clusterName)
+}
+
+// reconcileExistingKubeconfig handles the steady state. It reports whether the
+// kubeconfig Secret exists; when it does, the context namespace is kept in
+// sync with the spec and private-key copies outside the kubeconfig are
+// removed.
+func reconcileExistingKubeconfig(ctx context.Context, r client.Client, user *authv1alpha1.User, cfgSecretName string) (exists, requeue bool, err error) {
+	var existingCfg corev1.Secret
+	err = r.Get(ctx, types.NamespacedName{Name: cfgSecretName, Namespace: helpers.GetKubeUserNamespace()}, &existingCfg)
+	if apierrors.IsNotFound(err) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("failed to get kubeconfig secret: %w", err)
+	}
+
+	if err := syncKubeconfigNamespace(ctx, r, &existingCfg, helpers.GetKubeconfigNamespace(user)); err != nil {
+		return true, false, fmt.Errorf("failed to sync kubeconfig namespace: %w", err)
+	}
+	return true, removeStaleKeySecrets(ctx, r, user, &existingCfg), nil
+}
+
+// removeStaleKeySecrets deletes the private-key copies that must not outlive
+// the kubeconfig: a pending-key Secret left by an interrupted issuance and the
+// <user>-key Secret of older releases. It reports whether the pass must be
+// retried. A failed delete is housekeeping on a User whose credential works,
+// so it is logged and retried, never surfaced as a reconcile error that would
+// mark the User as failed.
+func removeStaleKeySecrets(ctx context.Context, r client.Client, user *authv1alpha1.User, cfgSecret *corev1.Secret) (requeue bool) {
+	logger := logf.FromContext(ctx)
+	if err := removePendingKey(ctx, r, user.Name); err != nil {
+		logger.Error(err, "Failed to delete pending key secret, will retry", "user", user.Name)
+		requeue = true
+	}
+	if err := removeLegacyKeySecret(ctx, r, user, cfgSecret); err != nil {
+		logger.Error(err, "Failed to delete legacy key secret, will retry", "user", user.Name)
+		requeue = true
+	}
+	return requeue
+}
+
+// issueKubeconfig drives the initial issuance: pending key, CSR lifecycle,
+// status metadata, then the kubeconfig Secret. The pending key is deleted as
+// soon as the kubeconfig holds it.
+func issueKubeconfig(ctx context.Context, r client.Client, user *authv1alpha1.User, csrName string, duration time.Duration, signerName, clusterName string) (bool, bool, error) {
+	keyPEM, err := ensurePendingKey(ctx, r, user)
 	if err != nil {
 		return false, false, fmt.Errorf("failed to ensure private key: %w", err)
 	}
 
-	// Stage 4: If kubeconfig already exists, only reconcile its context namespace (early return)
-	var existingCfg corev1.Secret
-	err = r.Get(ctx, types.NamespacedName{Name: cfgSecretName, Namespace: userNamespace}, &existingCfg)
-	if err == nil {
-		if err := syncKubeconfigNamespace(ctx, r, &existingCfg, helpers.GetKubeconfigNamespace(user)); err != nil {
-			return false, false, fmt.Errorf("failed to sync kubeconfig namespace: %w", err)
-		}
-		return false, false, nil
-	}
-	if !apierrors.IsNotFound(err) {
-		return false, false, fmt.Errorf("failed to get kubeconfig secret: %w", err)
-	}
-
-	// Stage 5: Ensure signed certificate (handles CSR lifecycle)
+	// Ensure signed certificate (handles CSR lifecycle)
 	signedCert, requeue, err := ensureSignedCertificate(ctx, r, user, csrName, keyPEM, duration, signerName)
 	if err != nil {
 		return false, false, fmt.Errorf("failed to ensure signed certificate: %w", err)
@@ -105,39 +149,57 @@ func EnsureCertKubeconfigWithDuration(ctx context.Context, r client.Client, user
 		return false, true, nil
 	}
 
-	// Stage 6: Calculate certificate metadata (expiry, renewal time)
+	// Calculate certificate metadata (expiry, renewal time)
 	statusChanged, err := calculateCertificateMetadata(ctx, user, signedCert)
 	if err != nil {
 		return false, false, fmt.Errorf("failed to calculate certificate metadata: %w", err)
 	}
 
-	// Stage 7: Persist kubeconfig secret
+	// Persist kubeconfig secret
 	if err := persistKubeconfig(ctx, r, user, signedCert, keyPEM, clusterName); err != nil {
 		return false, false, fmt.Errorf("failed to persist kubeconfig: %w", err)
 	}
 
+	// The kubeconfig now holds the key. A failed delete must not fail an
+	// issuance that succeeded: requeue, and the steady-state pass removes the
+	// leftover.
+	if err := removePendingKey(ctx, r, user.Name); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to delete pending key secret after issuance, will retry", "user", user.Name)
+		return statusChanged, true, nil
+	}
 	return statusChanged, false, nil
 }
 
-// handleCertificateRotation checks if certificate needs rotation and cleans up resources if needed
-func handleCertificateRotation(ctx context.Context, r client.Client, cfgSecretName, csrName, username string, duration time.Duration) error {
+// handleCertificateRotation checks whether the existing certificate is close
+// enough to expiry to be reissued and, if so, removes the kubeconfig and CSR so
+// that issuance starts over. It reports whether that cleanup ran.
+func handleCertificateRotation(ctx context.Context, r client.Client, cfgSecretName, csrName, username string, duration time.Duration) (bool, error) {
 	rotationThreshold := getRotationThreshold(duration)
 	needsRotation, err := checkCertificateRotation(ctx, r, cfgSecretName, rotationThreshold)
 	if err != nil {
-		return fmt.Errorf("failed to check certificate rotation: %w", err)
+		return false, fmt.Errorf("failed to check certificate rotation: %w", err)
 	}
 
 	if !needsRotation {
-		return nil
+		return false, nil
 	}
 
 	logger := logf.FromContext(ctx)
 	logger.Info("Certificate needs rotation, cleaning up existing resources", "user", username)
+	// Whatever sits at the pending-key name now was put there while the
+	// kubeconfig held the key, so it is not this reissue's key. Remove it
+	// before the kubeconfig goes: once the kubeconfig is gone the next pass
+	// resumes from the pending key, and a Secret parked there in advance
+	// would become the User's credential. A failure ends the pass with the
+	// kubeconfig still in place.
+	if err := removePendingKey(ctx, r, username); err != nil {
+		return false, fmt.Errorf("failed to clear the pending key before reissue: %w", err)
+	}
 	if err := cleanupCertificateResources(ctx, r, cfgSecretName, csrName); err != nil {
-		return fmt.Errorf("failed to cleanup certificate resources: %w", err)
+		return false, fmt.Errorf("failed to cleanup certificate resources: %w", err)
 	}
 
-	return nil
+	return true, nil
 }
 
 // syncKubeconfigNamespace rewrites the current context's namespace in an
@@ -179,74 +241,6 @@ func ensureNamespace(ctx context.Context, r client.Client, namespace string) err
 	return nil
 }
 
-// ensurePrivateKey loads an existing private key or generates a new 2048-bit RSA key and persists it.
-// An existing key Secret is only reused when its OwnerReferences confirm this
-// User created it; otherwise it is refused rather than silently used or
-// overwritten, since either behaviour would allow a caller with `create` on
-// Secrets in the operator namespace to pre-plant key material that ends up
-// authenticating the target User.
-func ensurePrivateKey(ctx context.Context, r client.Client, user *authv1alpha1.User, name, namespace string) ([]byte, error) {
-	logger := logf.FromContext(ctx)
-
-	var keySecret corev1.Secret
-	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, &keySecret)
-
-	if err == nil {
-		if !helpers.IsOwnedByUser(&keySecret, user) {
-			return nil, fmt.Errorf("key secret %s/%s is not owned by user %s (uid=%s); refusing to reuse potentially planted key material",
-				namespace, name, user.Name, user.UID)
-		}
-		keyPEM := keySecret.Data["key.pem"]
-		if keyPEM == nil {
-			return nil, fmt.Errorf("key secret exists but key.pem data is missing")
-		}
-		logger.Info("Using existing private key", "secret", name)
-		return keyPEM, nil
-	}
-
-	if !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("failed to get key secret: %w", err)
-	}
-
-	// Generate new key
-	logger.Info("Generating new private key", "secret", name)
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate RSA key: %w", err)
-	}
-
-	keyPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(key),
-	})
-
-	keySecret = corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-			OwnerReferences: []metav1.OwnerReference{
-				{
-					APIVersion:         authv1alpha1.GroupVersion.String(),
-					Kind:               "User",
-					Name:               user.Name,
-					UID:                user.UID,
-					Controller:         &[]bool{true}[0],
-					BlockOwnerDeletion: &[]bool{true}[0],
-				},
-			},
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{"key.pem": keyPEM},
-	}
-
-	if err := r.Create(ctx, &keySecret); err != nil {
-		return nil, fmt.Errorf("failed to create key secret: %w", err)
-	}
-
-	logger.Info("Successfully created private key secret", "secret", name)
-	return keyPEM, nil
-}
-
 // ensureSignedCertificate handles the entire CSR lifecycle:
 // - Check for existing CSR
 // - Create CSR if missing
@@ -285,6 +279,10 @@ func ensureSignedCertificate(ctx context.Context, r client.Client, user *authv1a
 		logger := logf.FromContext(ctx)
 		logger.Info("Waiting for certificate to be issued", "csr", csrName)
 		return nil, true, nil
+	}
+
+	if err := helpers.DiscardCSRUnlessCertificateMatchesKey(ctx, r, csr, keyPEM); err != nil {
+		return nil, false, err
 	}
 
 	logger := logf.FromContext(ctx)
@@ -760,9 +758,8 @@ func cleanupCertificateResources(ctx context.Context, r client.Client, cfgSecret
 		}
 	}
 
-	// Optionally generate new private key for better security
-	// For now, we'll reuse the existing key to maintain consistency
-	// In a future enhancement, you might want to rotate keys as well
+	// The private key lived only in the kubeconfig that was just deleted, so
+	// the reissue that follows generates a new key.
 
 	return nil
 }

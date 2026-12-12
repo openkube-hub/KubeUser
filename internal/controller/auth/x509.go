@@ -11,6 +11,7 @@ import (
 	"github.com/openkube-hub/KubeUser/internal/controller/metrics"
 	"github.com/openkube-hub/KubeUser/internal/controller/renewal"
 	certv1 "k8s.io/api/certificates/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -195,6 +196,12 @@ func (p *X509Provider) checkIfTTLChanged(ctx context.Context, user *authv1alpha1
 
 	// Extract the actual certificate to determine its real issued time and TTL
 	actualTTL, issuedAt, err := certs.ExtractCertificateTTL(ctx, p.client, user.Name)
+	if apierrors.IsNotFound(err) {
+		// No kubeconfig, so there is no certificate whose TTL could have
+		// changed. Issuance recreates the credential with the desired TTL.
+		logger.Info("Kubeconfig secret not found, skipping TTL check", "user", user.Name)
+		return false, nil
+	}
 	if err != nil {
 		logger.Error(err, "Failed to extract certificate TTL from secret, falling back to estimation")
 		// Fallback to estimation if we can't extract the certificate
@@ -264,7 +271,9 @@ func (p *X509Provider) estimateTTLChange(ctx context.Context, user *authv1alpha1
 		percentRemaining := timeUntilExpiry.Seconds() / certExpiry.Sub(now.Add(-24*time.Hour)).Seconds()
 		if percentRemaining > 0.8 {
 			// Certificate is fresh, estimate original TTL
-			estimatedOriginalTTL = timeUntilExpiry / time.Duration(percentRemaining)
+			// Divide as floats: converting a ratio below 1 to a Duration
+			// truncates it to zero and the integer division panics.
+			estimatedOriginalTTL = time.Duration(float64(timeUntilExpiry) / percentRemaining)
 		} else {
 			// Certificate is older, harder to estimate - use a conservative approach
 			// Don't trigger rotation unless the difference is very significant

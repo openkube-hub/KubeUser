@@ -13,6 +13,7 @@ import (
 	"time"
 
 	authv1alpha1 "github.com/openkube-hub/KubeUser/api/v1alpha1"
+	"github.com/openkube-hub/KubeUser/internal/controller/certs"
 	"github.com/openkube-hub/KubeUser/internal/controller/helpers"
 	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -39,10 +40,18 @@ func CleanupUserResources(ctx context.Context, r client.Client, user *authv1alph
 
 	var errs []error
 
-	// Delete steady-state secrets by name. They aren't labelled at creation,
-	// so the label-selector passes below won't catch them.
+	// Delete secrets by name. The kubeconfig is not labelled at creation, so
+	// the label-selector pass below won't catch it. The pending-key secret of
+	// an in-flight issuance is labelled, but that pass lists from the cache and
+	// could miss one created moments ago, so it is named here as well.
+	// TODO(#101): drop the <user>-key entry one release after v0.3.0. Nothing
+	// creates that secret any more; the entry covers Users deleted before
+	// their first reconcile on a version that migrates it away, and it also
+	// removes a secret the migration left in place because it could not be
+	// shown to be the operator's.
 	fixed := []client.Object{
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-key", username), Namespace: userNamespace}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: username + certs.LegacyKeySecretSuffix, Namespace: userNamespace}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: username + certs.PendingKeySecretSuffix, Namespace: userNamespace}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-kubeconfig", username), Namespace: userNamespace}},
 	}
 	for _, obj := range fixed {
@@ -53,7 +62,7 @@ func CleanupUserResources(ctx context.Context, r client.Client, user *authv1alph
 		}
 	}
 
-	// Delete user-labelled Secrets in the operator namespace (rotation shadow).
+	// Delete user-labelled Secrets in the operator namespace (rotation shadow, issuance pending key).
 	var secrets corev1.SecretList
 	if err := r.List(ctx, &secrets, selector, client.InNamespace(userNamespace)); err != nil {
 		logger.Error(err, "failed to list user-labelled secrets", "namespace", userNamespace)

@@ -8,7 +8,7 @@ The Auto-Renewal feature provides production-grade automatic certificate renewal
 
 - **Smart Renewal Logic**: Hierarchical renewal calculation (Custom renewBefore > 33% Rule > Safety Floor)
 - **Forward Secrecy**: Generates new RSA private keys for each renewal
-- **Zero-Downtime**: Atomic secret updates with rollback capability
+- **Zero-Downtime**: The credential flip is a single atomic update of `{username}-kubeconfig`
 - **Stateful Rotation**: Shadow Secret pattern ensures resumable operations
 - **Thundering Herd Prevention**: Jitter-based requeue scheduling (up to 5 minutes)
 - **Short-lived Certificate Support**: Handles certificates down to the 24h production minimum; sub-24h supported via `KUBEUSER_MIN_DURATION` override for testing
@@ -137,15 +137,19 @@ The rotation uses a Shadow Secret pattern for atomic, resumable operations:
 7. **Wait for Certificate**: Monitor until signed certificate is available
 
 ### Phase 3: Atomic Update
-8. **Backup Secrets**: Store current key and kubeconfig for rollback
-9. **Update Key Secret**: Replace `{username}-key` with new private key
-10. **Update Kubeconfig**: Replace `{username}-kubeconfig` with new certificate
-11. **Rollback on Failure**: Restore previous secrets if update fails
+8. **Update Kubeconfig**: Replace `{username}-kubeconfig` with a kubeconfig that holds the new private key and the new certificate
+
+The private key and the certificate both live in `{username}-kubeconfig` and
+nowhere else, so the flip is one write: the API server applies it entirely or
+not at all. There is no intermediate state and no rollback path. If the write
+fails, the previous kubeconfig is untouched, the shadow secret and CSR still
+exist, and the next reconcile replays the flip with the same key and
+certificate.
 
 ### Phase 4: Cleanup
-12. **Delete Shadow Secret**: Remove temporary rotation state
-13. **Delete CSR**: Clean up certificate signing request
-14. **Update Status**: Set new expiry time and next renewal time
+9. **Delete Shadow Secret**: Remove temporary rotation state
+10. **Delete CSR**: Clean up certificate signing request
+11. **Update Status**: Set new expiry time and next renewal time
 
 ## Requeue Strategy
 
@@ -252,7 +256,7 @@ Invalid `renewBefore` values are rejected with clear error messages:
 - **CSR Creation Failures**: Retries with rotation-specific intervals
 - **Approval Failures**: Validates CSR security before auto-approval
 - **Certificate Unavailable**: Continues monitoring until available
-- **Secret Update Failures**: Atomic rollback to previous state
+- **Secret Update Failures**: The single kubeconfig write either applies fully or not at all; the previous credential stays in place and the flip is retried on the next reconcile
 - **Network Issues**: Uses controller-runtime's built-in retry logic
 
 ### Cleanup and Resource Management

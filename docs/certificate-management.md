@@ -55,7 +55,7 @@ csr = certv1.CertificateSigningRequest{
 
 1. **Private Key Generation**:
    - Generate RSA-2048 private key using secure random number generation
-   - Store private key in `{username}-key` secret
+   - Hold the key in a transient `{username}-issuance-temp` secret while the CSR is created, approved and signed, so issuance can resume across reconciles
 
 2. **CSR Creation**:
    - Create Certificate Signing Request from private key
@@ -71,11 +71,19 @@ csr = certv1.CertificateSigningRequest{
    - Retrieve signed certificate from CSR status
    - Build complete kubeconfig with certificate, key, and cluster CA
    - Store kubeconfig in `{username}-kubeconfig` secret
+   - Delete the transient `{username}-issuance-temp` secret
+
+Once issued, the private key lives in exactly one place: the `client-key-data`
+field of the kubeconfig in `{username}-kubeconfig`. There is no separate key
+secret. If `{username}-kubeconfig` is deleted out of band, the controller
+issues a new credential with a newly generated key on its next periodic
+reconcile of that User. The secret is not watched for the User, so the
+deletion itself does not trigger a reconcile.
 
 #### Resource Cleanup
 
 When User resource is deleted:
-- All related secrets deleted (`{username}-key`, `{username}-kubeconfig`)
+- All related secrets deleted (`{username}-kubeconfig`, plus any in-flight `{username}-issuance-temp` or `{username}-rotation-temp`, and a `{username}-key` left over from v0.2.0 or earlier)
 - CSRs cleaned up automatically
 - RBAC bindings removed
 
@@ -150,7 +158,8 @@ spec:
    - Checks required labels for security
 
 4. **Secure Storage**:
-   - Private keys stored separately from certificates
+   - Each private key is stored in a single secret, `{username}-kubeconfig`, next to its certificate; there is no second copy to keep in sync
+   - While a credential is being issued or rotated the new key is held in a transient secret (`{username}-issuance-temp` or `{username}-rotation-temp`) that is deleted when the kubeconfig is written
    - Secrets properly labeled for identification
    - Owner references ensure cleanup when users are deleted
 
@@ -224,12 +233,21 @@ kubectl auth can-i update certificatesigningrequests/approval --as=system:servic
 
 #### 3. Private Key Issues
 ```bash
-# Check private key secret
-kubectl get secret username-key -n kubeuser
+# The private key is the client-key-data of the kubeconfig secret
+kubectl get secret username-kubeconfig -n kubeuser
 
 # Verify key format
-kubectl get secret username-key -n kubeuser -o jsonpath='{.data.key\.pem}' | base64 -d | openssl rsa -check -noout
+kubectl get secret username-kubeconfig -n kubeuser -o jsonpath='{.data.config}' | base64 -d | \
+  grep client-key-data | awk '{print $2}' | base64 -d | openssl rsa -check -noout
+
+# Initial issuance still in flight: the key is parked here until the kubeconfig is written
+kubectl get secret username-issuance-temp -n kubeuser
 ```
+
+Releases up to v0.2.0 also kept the key in a `username-key` secret (data key
+`key.pem`). That secret is no longer written and a leftover one is deleted
+after upgrading, so anything that read `key.pem` from it must read
+`client-key-data` from the kubeconfig instead.
 
 #### 4. Certificate Validation Issues
 ```bash
