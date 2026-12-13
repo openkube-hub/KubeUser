@@ -474,3 +474,98 @@ func TestValidateDefaultNamespace(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateEmail covers the webhook's spec.email contract on both create
+// and update: the field is optional, a plain address is accepted, and anything
+// that could smuggle a second recipient, a header or a path into later mail
+// and link handling is rejected with a message that names the field.
+func TestValidateEmail(t *testing.T) {
+	longLocal := strings.Repeat("a", 64)
+	tests := []struct {
+		name    string
+		email   *string
+		wantErr bool
+	}{
+		{name: "omitted accepted", email: nil},
+		{name: "plain address accepted", email: strPtr("alice@example.com")},
+		{name: "plus tag, dots and subdomain accepted", email: strPtr("alice.smith+k8s@mail.corp.example.com")},
+		{name: "mixed case accepted", email: strPtr("Alice_1@Example.COM")},
+		{name: "punycode domain accepted", email: strPtr("alice@xn--bcher-kva.example")},
+		{name: "64 character local part accepted", email: strPtr(longLocal + "@example.com")},
+		{name: "empty string rejected", email: strPtr(""), wantErr: true},
+		{name: "no at sign rejected", email: strPtr("alice.example.com"), wantErr: true},
+		{name: "two at signs rejected", email: strPtr("alice@bob@example.com"), wantErr: true},
+		{name: "single label domain rejected", email: strPtr("alice@localhost"), wantErr: true},
+		{name: "ip address domain rejected", email: strPtr("alice@10.0.0.1"), wantErr: true},
+		{name: "ip literal rejected", email: strPtr("alice@[10.0.0.1]"), wantErr: true},
+		{name: "display name rejected", email: strPtr("Alice <alice@example.com>"), wantErr: true},
+		{name: "second recipient rejected", email: strPtr("alice@example.com,mallory@example.com"), wantErr: true},
+		{name: "header injection rejected", email: strPtr("alice@example.com\r\nBcc: mallory@example.com"), wantErr: true},
+		{name: "trailing newline rejected", email: strPtr("alice@example.com\n"), wantErr: true},
+		{name: "space rejected", email: strPtr("alice smith@example.com"), wantErr: true},
+		{name: "leading dash rejected", email: strPtr("-oQ/tmp@example.com"), wantErr: true},
+		{name: "leading dot rejected", email: strPtr(".alice@example.com"), wantErr: true},
+		{name: "consecutive dots rejected", email: strPtr("alice..smith@example.com"), wantErr: true},
+		{name: "percent routing rejected", email: strPtr("alice%example.org@example.com"), wantErr: true},
+		{name: "quoted local part rejected", email: strPtr(`"alice smith"@example.com`), wantErr: true},
+		{name: "path characters rejected", email: strPtr("a/../b@example.com"), wantErr: true},
+		{name: "template braces rejected", email: strPtr("{{.Token}}@example.com"), wantErr: true},
+		{name: "non-ASCII rejected", email: strPtr("älice@example.com"), wantErr: true},
+		{name: "domain label with leading dash rejected", email: strPtr("alice@-example.com"), wantErr: true},
+		{name: "one letter top level label rejected", email: strPtr("alice@example.c"), wantErr: true},
+		{name: "65 character local part rejected", email: strPtr(longLocal + "a@example.com"), wantErr: true},
+		{name: "longer than 254 characters rejected",
+			email: strPtr("a@" + strings.Repeat(strings.Repeat("b", 60)+".", 5) + "example.com"), wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWebhook(t)
+			user := &authv1alpha1.User{
+				ObjectMeta: metav1.ObjectMeta{Name: "alice"},
+				Spec: authv1alpha1.UserSpec{
+					Auth:  &authv1alpha1.AuthSpec{Type: strPtr("x509"), TTL: "24h"},
+					Email: tt.email,
+				},
+			}
+
+			_, createErr := w.ValidateCreate(context.Background(), user)
+			_, updateErr := w.ValidateUpdate(context.Background(), user.DeepCopy(), user)
+			for op, err := range map[string]error{"create": createErr, "update": updateErr} {
+				if !tt.wantErr {
+					if err != nil {
+						t.Errorf("%s: unexpected error: %v", op, err)
+					}
+					continue
+				}
+				if err == nil || !strings.Contains(err.Error(), "spec.email") {
+					t.Fatalf("%s: want spec.email error, got %v", op, err)
+				}
+				// The address is personal data and the message may end up in
+				// logs or status, so it must never be echoed.
+				if *tt.email != "" && strings.Contains(err.Error(), *tt.email) {
+					t.Errorf("%s: error echoes the address: %v", op, err)
+				}
+			}
+		})
+	}
+}
+
+// TestValidateEmail_MalformedDoesNotBlockDeletion guards the escape hatch for
+// an object whose stored address no longer passes (for example because the
+// rule changed after it was stored): the finalizer-removal update of a User
+// being deleted must still be admitted.
+func TestValidateEmail_MalformedDoesNotBlockDeletion(t *testing.T) {
+	w := newWebhook(t)
+	now := metav1.Now()
+	user := &authv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: "alice", DeletionTimestamp: &now, Finalizers: []string{"x"}},
+		Spec: authv1alpha1.UserSpec{
+			Auth:  &authv1alpha1.AuthSpec{Type: strPtr("x509"), TTL: "24h"},
+			Email: strPtr("not an address"),
+		},
+	}
+	if _, err := w.ValidateUpdate(context.Background(), user.DeepCopy(), user); err != nil {
+		t.Fatalf("update of a User being deleted was rejected: %v", err)
+	}
+}

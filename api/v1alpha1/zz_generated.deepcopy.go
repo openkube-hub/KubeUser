@@ -168,6 +168,11 @@ func (in *UserSpec) DeepCopyInto(out *UserSpec) {
 		*out = new(AuthSpec)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.Email != nil {
+		in, out := &in.Email, &out.Email
+		*out = new(string)
+		**out = **in
+	}
 	if in.Roles != nil {
 		in, out := &in.Roles, &out.Roles
 		*out = make([]RoleSpec, len(*in))
@@ -214,6 +219,10 @@ func (in *UserStatus) DeepCopyInto(out *UserStatus) {
 		for i := range *in {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
+	}
+	if in.BootstrapTokenExpiresAt != nil {
+		in, out := &in.BootstrapTokenExpiresAt, &out.BootstrapTokenExpiresAt
+		*out = (*in).DeepCopy()
 	}
 }
 

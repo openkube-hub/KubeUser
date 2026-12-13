@@ -68,6 +68,7 @@ After the mutating webhook sets defaults, the validating webhook checks:
 - Each role entry has exactly one of `existingRole` or `existingClusterRole`
 - TTL is at least 24 hours and at most 1 year
 - `renewBefore` does not exceed 90% of TTL and leaves at least 15 minutes of certificate life
+- `spec.email`, when set, is a single plain ASCII address such as `user@example.com`. The CRD schema enforces the same rule, so it also holds when the webhook is unavailable
 - If validation fails, the operation is rejected with a descriptive error message
 
 The validating webhook uses a **5-second timeout** per request to stay well under the Kubernetes API server's default 10-second webhook timeout.
@@ -139,6 +140,11 @@ error validating User resource: the auth section is mandatory. Please provide sp
 **Missing auth type:**
 ```
 error validating User resource: spec.auth.type is mandatory (e.g., x509)
+```
+
+**Malformed email** (rejected by the CRD schema before the webhook runs):
+```
+The User "alice" is invalid: spec.email: Invalid value: "string": must be a single plain ASCII email address such as user@example.com, with at most 64 characters before the @
 ```
 
 **Missing Role:**

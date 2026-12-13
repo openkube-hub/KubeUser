@@ -23,9 +23,10 @@ for those releases are on the
   controller still reissues the credential, but with no second copy of the key
   to reuse it generates a fresh one.
 - **Downgrading to v0.2.0** recreates a `<user>-key` Secret holding a new key
-  unrelated to the one in the kubeconfig. This is harmless: the existing
-  kubeconfig keeps working, and the next rotation on v0.2.0 overwrites both
-  Secrets with a matching pair.
+  unrelated to the one in the kubeconfig. This is harmless for credentials:
+  the existing kubeconfig keeps working, and the next rotation on v0.2.0
+  overwrites both Secrets with a matching pair. An address in `spec.email` is
+  a separate matter, see the note on re-applying the CRD below.
 - **Restarting the controller restarts issuances and rotations that are in
   flight.** The private key of a credential that is being issued or rotated is
   now held only in the memory of the controller process. After a restart, a
@@ -54,6 +55,20 @@ for those releases are on the
 - **The fix for #146 is complete only when every old controller pod is gone.**
   During a rolling update a pod of the old version that still holds the leader
   lease keeps trusting `<user>-rotation-temp`.
+- **Re-apply the CRD if Helm does not manage it for you, and set `spec.email`
+  only after the new controller is fully rolled out.** This release adds
+  `spec.email`, `status.bootstrapPhase` and `status.bootstrapTokenExpiresAt` to
+  the `User` CRD. `helm upgrade` updates the CRD automatically while
+  `crds.install: true` (the default). With `crds.install: false`, kustomize
+  (`kubectl apply -k config/default`) or `make install`, apply the new CRD
+  first, otherwise the API server prunes the new fields on write. A controller
+  from an earlier release does not know the new fields. It removes
+  `spec.email` from a User when it adds the finalizer, which affects Users
+  created while an old controller is still running (during the rollout or
+  after a rollback), and it clears `status.bootstrapPhase` and
+  `status.bootstrapTokenExpiresAt` on every status write. Both happen without
+  an error. Nothing writes the status fields in this release, so today only
+  the address can be lost.
 
 ### Security
 - **A planted key Secret can no longer supply the private key of a user's
@@ -77,6 +92,18 @@ for those releases are on the
   CSRs of those Users. The earlier certificate stays valid until it expires;
   to cut access off sooner, remove the User's role bindings or replace the
   User with one of a different name. See #146.
+
+### Added
+- **`spec.email`, `status.bootstrapPhase` and
+  `status.bootstrapTokenExpiresAt`** prepare the `User` API for the
+  self-service kubeconfig bootstrap (#111). Nothing reads or writes them yet,
+  so existing Users reconcile exactly as before. `spec.email` is optional and
+  must be a single plain ASCII address such as `user@example.com`, enforced by
+  both the CRD schema and the validating webhook; the accepted grammar is
+  deliberately narrower than RFC 5322 and may be widened later.
+  `status.bootstrapPhase` is one of `NotConfigured`, `Pending`, `Sent` or
+  `Consumed`, and is shown as the `Bootstrap` column of
+  `kubectl get users -o wide`. See #102.
 
 ### Changed
 - **The private key is stored in one Secret instead of two.** Initial issuance
