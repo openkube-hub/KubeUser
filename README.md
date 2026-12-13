@@ -104,7 +104,7 @@ For production installs, see [Installation](#installation) below.
 
 - [x] **Declarative User CRD** — status tracking, conditions, and finalizers for clean resource lifecycles
 - [x] **Automatic Certificate Generation** — seamless integration with the Kubernetes CSR API
-- [x] **Stateful Rotation Engine** — resumable, multi-step rotation via the **Shadow Secret** pattern; survives controller restarts
+- [x] **Multi-step Rotation Engine**: the new private key is held only in controller memory until the flip; a controller restart starts an unfinished rotation over while the current kubeconfig stays valid
 - [x] **Atomic Secret Updates**: zero-downtime credential flip in a single write to `<username>-kubeconfig`, applied entirely or not at all
 - [x] **Dynamic RBAC Reconciliation** — automatic RoleBinding and ClusterRoleBinding management
 - [x] **Mutating & Validating Webhooks** — TLS-secured via cert-manager CA injection
@@ -350,7 +350,7 @@ Full matrix, the preflight script, EKS alternatives and custom-signer setup:
 | `CLUSTER_DOMAIN` | `cluster.local` | Cluster DNS domain |
 | `KUBEUSER_DEFAULT_TTL` | `2160h` | Default certificate TTL |
 | `KUBEUSER_DEFAULT_AUTORENEW` | `true` | Default auto-renewal behaviour |
-| `KUBEUSER_SIGNER_NAME` | `kubernetes.io/kube-apiserver-client` | CSR signer name |
+| `KUBEUSER_SIGNER_NAME` | `kubernetes.io/kube-apiserver-client` | CSR signer name. The signer must answer within 24 hours and within the lifetime of the controller pod: in-flight private keys are held in controller memory, so a slower signer can never complete a request |
 
 ---
 

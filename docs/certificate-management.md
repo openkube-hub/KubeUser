@@ -55,7 +55,7 @@ csr = certv1.CertificateSigningRequest{
 
 1. **Private Key Generation**:
    - Generate RSA-2048 private key using secure random number generation
-   - Hold the key in a transient `{username}-issuance-temp` secret while the CSR is created, approved and signed, so issuance can resume across reconciles
+   - Hold the key in controller memory only while the CSR is created, approved and signed; it is never stored in a secret of its own
 
 2. **CSR Creation**:
    - Create Certificate Signing Request from private key
@@ -71,7 +71,7 @@ csr = certv1.CertificateSigningRequest{
    - Retrieve signed certificate from CSR status
    - Build complete kubeconfig with certificate, key, and cluster CA
    - Store kubeconfig in `{username}-kubeconfig` secret
-   - Delete the transient `{username}-issuance-temp` secret
+   - Drop the key from controller memory
 
 Once issued, the private key lives in exactly one place: the `client-key-data`
 field of the kubeconfig in `{username}-kubeconfig`. There is no separate key
@@ -80,10 +80,49 @@ issues a new credential with a newly generated key on its next periodic
 reconcile of that User. The secret is not watched for the User, so the
 deletion itself does not trigger a reconcile.
 
+#### In-flight keys and controller restarts
+
+The key of a credential that is being issued or rotated exists only in the
+memory of the controller process until it is written into
+`{username}-kubeconfig`. Nothing read from the API server is ever used as a
+private key (issue #146). The consequences:
+
+- Restarting the controller, a crash or a leader change restarts every
+  issuance and rotation that was in flight: the new process generates a new
+  key and replaces the CSR of the earlier attempt.
+- During a rotation (auto-renewal or a TTL change) the existing
+  `{username}-kubeconfig` is not touched until the new one is written, so a
+  credential in use stays valid throughout. The near-expiry reissue used when
+  auto-renewal is off is different: it deletes the kubeconfig secret first and
+  then requests the new certificate, so a restart in between only prolongs the
+  time without a kubeconfig.
+- Leader election is required whenever more than one replica runs (it is on
+  by default). With `--leader-elect=false` and several replicas each pod
+  would hold a different key for the same User and they would keep replacing
+  each other's CSR. The controller logs a warning at startup when leader
+  election is off.
+- A User found in the `Renewing` phase while no rotation is due (after a
+  restart, or because the reason for the rotation went away) is put back to
+  its normal phase; if a rotation becomes due again it starts over.
+- An in-flight key is not used after 24 hours. A signer that takes longer
+  than that, or longer than the controller stays up, cannot complete a
+  request; each new attempt starts with a new key.
+
+#### Reserved secret names
+
+`{username}-issuance-temp` and `{username}-rotation-temp` in the operator
+namespace are reserved. Releases up to v0.2.0 kept the in-flight key of a
+rotation in `{username}-rotation-temp`; `{username}-issuance-temp` was only
+used by unreleased builds and is reserved as a precaution. The
+controller no longer creates them, never reads what it finds there, and
+deletes it when it reconciles that User, whatever its content, labels or owner
+references. Do not use these names for your own secrets.
+
 #### Resource Cleanup
 
 When User resource is deleted:
-- All related secrets deleted (`{username}-kubeconfig`, plus any in-flight `{username}-issuance-temp` or `{username}-rotation-temp`, and a `{username}-key` left over from v0.2.0 or earlier)
+- All related secrets deleted (`{username}-kubeconfig`, anything at the reserved names `{username}-issuance-temp` and `{username}-rotation-temp`, and a `{username}-key` left over from v0.2.0 or earlier)
+- Any in-flight key of that User dropped from controller memory
 - CSRs cleaned up automatically
 - RBAC bindings removed
 
@@ -159,7 +198,9 @@ spec:
 
 4. **Secure Storage**:
    - Each private key is stored in a single secret, `{username}-kubeconfig`, next to its certificate; there is no second copy to keep in sync
-   - While a credential is being issued or rotated the new key is held in a transient secret (`{username}-issuance-temp` or `{username}-rotation-temp`) that is deleted when the kubeconfig is written
+   - While a credential is being issued or rotated the new key is held only in controller memory; no secret read from the API server is ever used as a key source
+   - The names `{username}-issuance-temp` and `{username}-rotation-temp` are reserved: the controller deletes anything created there without reading it
+   - Grant `create` on secrets in the operator namespace to the controller only; this is defense in depth and no longer what protects in-flight keys
    - Secrets properly labeled for identification
    - Owner references ensure cleanup when users are deleted
 
@@ -240,8 +281,9 @@ kubectl get secret username-kubeconfig -n kubeuser
 kubectl get secret username-kubeconfig -n kubeuser -o jsonpath='{.data.config}' | base64 -d | \
   grep client-key-data | awk '{print $2}' | base64 -d | openssl rsa -check -noout
 
-# Initial issuance still in flight: the key is parked here until the kubeconfig is written
-kubectl get secret username-issuance-temp -n kubeuser
+# Initial issuance still in flight: the key is in controller memory, not in a secret.
+# These reserved names should not exist; the controller deletes whatever appears there.
+kubectl get secret username-issuance-temp username-rotation-temp -n kubeuser --ignore-not-found
 ```
 
 Releases up to v0.2.0 also kept the key in a `username-key` secret (data key
