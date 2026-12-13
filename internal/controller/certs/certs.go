@@ -22,6 +22,7 @@ import (
 
 	authv1alpha1 "github.com/openkube-hub/KubeUser/api/v1alpha1"
 	"github.com/openkube-hub/KubeUser/internal/controller/helpers"
+	"github.com/openkube-hub/KubeUser/internal/controller/keystore"
 	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -37,11 +38,11 @@ const (
 	inClusterCAPath = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 )
 
-func EnsureCertKubeconfig(ctx context.Context, r client.Client, user *authv1alpha1.User) (bool, bool, error) {
+func EnsureCertKubeconfig(ctx context.Context, r client.Client, keys *keystore.Store, user *authv1alpha1.User) (bool, bool, error) {
 	// Use default duration (3 months) and default signer
 	defaultDuration := 90 * 24 * time.Hour
 	defaultSigner := certv1.KubeAPIServerClientSignerName
-	return EnsureCertKubeconfigWithDuration(ctx, r, user, defaultDuration, defaultSigner, helpers.DefaultKubeconfigClusterName)
+	return EnsureCertKubeconfigWithDuration(ctx, r, keys, user, defaultDuration, defaultSigner, helpers.DefaultKubeconfigClusterName)
 }
 
 // EnsureCertKubeconfigWithDuration ensures certificate kubeconfig with custom duration and configurable signer.
@@ -51,7 +52,14 @@ func EnsureCertKubeconfig(ctx context.Context, r client.Client, user *authv1alph
 // - error: any execution error
 // This function does NOT perform any r.Status().Update() calls - it only modifies the user object in memory.
 // The caller (orchestrator) is responsible for persisting status changes to etcd.
-func EnsureCertKubeconfigWithDuration(ctx context.Context, r client.Client, user *authv1alpha1.User, duration time.Duration, signerName, clusterName string) (bool, bool, error) {
+//
+// keys holds the private key of an issuance in progress and must be the same
+// Store on every pass. It is the only source of key material: nothing read
+// from the API server is ever used as a key.
+func EnsureCertKubeconfigWithDuration(ctx context.Context, r client.Client, keys *keystore.Store, user *authv1alpha1.User, duration time.Duration, signerName, clusterName string) (bool, bool, error) {
+	if keys == nil {
+		return false, false, errors.New("certificate issuance needs a key store")
+	}
 	// Default to standard Kubernetes signer if not specified
 	if signerName == "" {
 		signerName = certv1.KubeAPIServerClientSignerName
@@ -84,12 +92,16 @@ func EnsureCertKubeconfigWithDuration(ctx context.Context, r client.Client, user
 	// Stage 3: An existing kubeconfig is the issued credential and the only
 	// home of the private key; nothing is issued.
 	exists, requeue, err := reconcileExistingKubeconfig(ctx, r, user, cfgSecretName)
+	if exists {
+		// Whatever was in flight is over: the credential exists.
+		keys.Forget(user.UID)
+	}
 	if err != nil || exists {
 		return false, requeue, err
 	}
 
 	// Stage 4: Issue the credential.
-	return issueKubeconfig(ctx, r, user, csrName, duration, signerName, clusterName)
+	return issueKubeconfig(ctx, r, keys, user, csrName, duration, signerName, clusterName)
 }
 
 // reconcileExistingKubeconfig handles the steady state. It reports whether the
@@ -112,16 +124,17 @@ func reconcileExistingKubeconfig(ctx context.Context, r client.Client, user *aut
 	return true, removeStaleKeySecrets(ctx, r, user, &existingCfg), nil
 }
 
-// removeStaleKeySecrets deletes the private-key copies that must not outlive
-// the kubeconfig: a pending-key Secret left by an interrupted issuance and the
-// <user>-key Secret of older releases. It reports whether the pass must be
+// removeStaleKeySecrets deletes what must not sit next to the kubeconfig:
+// anything at the reserved key-secret names (a leftover of an older release,
+// or an object somebody else created) and the <user>-key Secret of releases
+// up to v0.2.0. It reports whether the pass must be
 // retried. A failed delete is housekeeping on a User whose credential works,
 // so it is logged and retried, never surfaced as a reconcile error that would
 // mark the User as failed.
 func removeStaleKeySecrets(ctx context.Context, r client.Client, user *authv1alpha1.User, cfgSecret *corev1.Secret) (requeue bool) {
 	logger := logf.FromContext(ctx)
-	if err := removePendingKey(ctx, r, user.Name); err != nil {
-		logger.Error(err, "Failed to delete pending key secret, will retry", "user", user.Name)
+	if err := helpers.RemoveRetiredKeySecrets(ctx, r, user.Name); err != nil {
+		logger.Error(err, "Failed to delete a secret at a reserved key-secret name, will retry", "user", user.Name)
 		requeue = true
 	}
 	if err := removeLegacyKeySecret(ctx, r, user, cfgSecret); err != nil {
@@ -131,13 +144,21 @@ func removeStaleKeySecrets(ctx context.Context, r client.Client, user *authv1alp
 	return requeue
 }
 
-// issueKubeconfig drives the initial issuance: pending key, CSR lifecycle,
-// status metadata, then the kubeconfig Secret. The pending key is deleted as
-// soon as the kubeconfig holds it.
-func issueKubeconfig(ctx context.Context, r client.Client, user *authv1alpha1.User, csrName string, duration time.Duration, signerName, clusterName string) (bool, bool, error) {
-	keyPEM, err := ensurePendingKey(ctx, r, user)
+// issueKubeconfig drives the initial issuance: key, CSR lifecycle, status
+// metadata, then the kubeconfig Secret. The key comes from keys and stays in
+// process memory until a later pass sees the kubeconfig that holds it. If the
+// process ends earlier the key is gone and the next process starts over with
+// a new one, replacing the CSR.
+func issueKubeconfig(ctx context.Context, r client.Client, keys *keystore.Store, user *authv1alpha1.User, csrName string, duration time.Duration, signerName, clusterName string) (bool, bool, error) {
+	keyPEM, _, err := keys.Acquire(user.UID)
 	if err != nil {
-		return false, false, fmt.Errorf("failed to ensure private key: %w", err)
+		return false, false, fmt.Errorf("failed to obtain a private key: %w", err)
+	}
+
+	// Housekeeping only. Nothing at the reserved names is an input, so a
+	// failure here must not influence the issuance.
+	if err := helpers.RemoveRetiredKeySecrets(ctx, r, user.Name); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to delete a secret at a reserved key-secret name", "user", user.Name)
 	}
 
 	// Ensure signed certificate (handles CSR lifecycle)
@@ -155,18 +176,17 @@ func issueKubeconfig(ctx context.Context, r client.Client, user *authv1alpha1.Us
 		return false, false, fmt.Errorf("failed to calculate certificate metadata: %w", err)
 	}
 
-	// Persist kubeconfig secret
+	// Persist kubeconfig secret. On failure the key stays in the store, so
+	// the retry writes the same key with the same certificate.
 	if err := persistKubeconfig(ctx, r, user, signedCert, keyPEM, clusterName); err != nil {
 		return false, false, fmt.Errorf("failed to persist kubeconfig: %w", err)
 	}
 
-	// The kubeconfig now holds the key. A failed delete must not fail an
-	// issuance that succeeded: requeue, and the steady-state pass removes the
-	// leftover.
-	if err := removePendingKey(ctx, r, user.Name); err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to delete pending key secret after issuance, will retry", "user", user.Name)
-		return statusChanged, true, nil
-	}
+	// The key is not forgotten here but by the first pass that reads the
+	// kubeconfig back (Stage 3). A pass that still gets a stale "not found"
+	// from the cache then repeats this write with the same key and
+	// certificate, instead of starting a second issuance with a new key and
+	// replacing the CSR that was just used.
 	return statusChanged, false, nil
 }
 
@@ -186,15 +206,6 @@ func handleCertificateRotation(ctx context.Context, r client.Client, cfgSecretNa
 
 	logger := logf.FromContext(ctx)
 	logger.Info("Certificate needs rotation, cleaning up existing resources", "user", username)
-	// Whatever sits at the pending-key name now was put there while the
-	// kubeconfig held the key, so it is not this reissue's key. Remove it
-	// before the kubeconfig goes: once the kubeconfig is gone the next pass
-	// resumes from the pending key, and a Secret parked there in advance
-	// would become the User's credential. A failure ends the pass with the
-	// kubeconfig still in place.
-	if err := removePendingKey(ctx, r, username); err != nil {
-		return false, fmt.Errorf("failed to clear the pending key before reissue: %w", err)
-	}
 	if err := cleanupCertificateResources(ctx, r, cfgSecretName, csrName); err != nil {
 		return false, fmt.Errorf("failed to cleanup certificate resources: %w", err)
 	}
@@ -305,7 +316,7 @@ func getOrCreateCSR(ctx context.Context, r client.Client, csrName, username stri
 	if err == nil {
 		if valErr := validateOperatorCSR(&csr, username, signerName, keyPEM); valErr != nil {
 			logger.Info("Existing CSR failed operator validation, replacing", "csr", csrName, "reason", valErr.Error())
-			if delErr := r.Delete(ctx, &csr); delErr != nil && !apierrors.IsNotFound(delErr) {
+			if delErr := helpers.DeleteCSRExact(ctx, r, &csr); delErr != nil {
 				return nil, fmt.Errorf("failed to delete untrusted CSR %s: %w", csrName, delErr)
 			}
 			// Fall through to create a fresh CSR bound to the operator's key.
@@ -347,6 +358,9 @@ func getOrCreateCSR(ctx context.Context, r client.Client, csrName, username stri
 // operator-held private key. Any failure means the CSR is not trustworthy for
 // auto-approval.
 func validateOperatorCSR(csr *certv1.CertificateSigningRequest, username, signerName string, keyPEM []byte) error {
+	if !csr.DeletionTimestamp.IsZero() {
+		return errors.New("CSR is being deleted")
+	}
 	if csr.Spec.SignerName != signerName {
 		return fmt.Errorf("signer %q does not match expected %q", csr.Spec.SignerName, signerName)
 	}

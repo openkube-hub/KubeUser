@@ -136,7 +136,7 @@ func TestRotationManager_RequeueDelay(t *testing.T) {
 
 // Regression for issue #60: CalculateRenewalTime and the (now-removed)
 // package-level CalculateNextRenewal used to clamp to two different safety
-// floors — 2 minutes and 15 minutes respectively. Status.NextRenewalAt
+// floors: 2 minutes and 15 minutes respectively. Status.NextRenewalAt
 // (written via the 15-min floor) disagreed with the requeue timer (fired via
 // the 2-min floor) for short-lived certificates. These tests pin the single
 // authoritative floor at 15 minutes and prove the clamp fires when the 33%

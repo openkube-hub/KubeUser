@@ -11,6 +11,7 @@ import (
 	"github.com/openkube-hub/KubeUser/internal/controller/helpers"
 	"github.com/openkube-hub/KubeUser/internal/controller/metrics"
 	certv1 "k8s.io/api/certificates/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -53,6 +54,7 @@ type Manager struct {
 	client        client.Client
 	eventRecorder record.EventRecorder
 	x509          Provider
+	x509Keys      *X509Provider // the same provider as x509, for its key stores
 	oidc          Provider
 	signerName    string // CSR signer name; see docs/cluster-compatibility.md
 	clusterName   string // Configurable kubeconfig cluster name
@@ -68,10 +70,12 @@ func NewManager(c client.Client, eventRecorder record.EventRecorder, signerName,
 	if clusterName == "" {
 		clusterName = helpers.DefaultKubeconfigClusterName
 	}
+	x509Provider := NewX509Provider(c, eventRecorder, signerName, clusterName, metricsRecorder)
 	return &Manager{
 		client:        c,
 		eventRecorder: eventRecorder,
-		x509:          NewX509Provider(c, eventRecorder, signerName, clusterName, metricsRecorder),
+		x509:          x509Provider,
+		x509Keys:      x509Provider,
 		oidc:          NewOIDCProvider(c),
 		signerName:    signerName,
 		clusterName:   clusterName,
@@ -294,4 +298,14 @@ func GetSafeAuthSpec(user *authv1alpha1.User) authv1alpha1.AuthSpec {
 	}
 
 	return spec
+}
+
+// ForgetKeys drops the in-memory private keys of any issuance or rotation in
+// progress for the User with this UID. Called when the User is deleted, so a
+// key generated for it does not outlive it in memory.
+func (m *Manager) ForgetKeys(uid types.UID) {
+	if m == nil || m.x509Keys == nil {
+		return
+	}
+	m.x509Keys.ForgetKeys(uid)
 }

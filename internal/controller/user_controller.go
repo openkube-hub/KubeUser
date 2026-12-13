@@ -92,9 +92,9 @@ func (r *UserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	//
 	// During manager shutdown the effective budget becomes
 	// min(2*time.Minute, GracefulShutdownTimeout). A reconcile that started just before SIGTERM
-	// may be cancelled at the shorter drain ceiling rather than the 2-minute budget. The Shadow
-	// Secret recovery pattern (renewal/rotation.go:99) resumes from a checkpointed shadow on the
-	// next leader, so any cancelled rotation is safely recovered.
+	// may be cancelled at the shorter drain ceiling rather than the 2-minute budget. A rotation
+	// cancelled that way is safe: the current kubeconfig is only replaced by the single write of
+	// the flip, and the next leader starts the rotation again with a new in-memory key.
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
@@ -213,7 +213,7 @@ func (r *UserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return r.handleError(ctx, &user, err)
 	}
 
-	// 6. Return pending result if one was captured (e.g., immediate requeue for Shadow Secret creation)
+	// 6. Return pending result if one was captured (e.g., immediate requeue after a rotation started)
 	if pendingResult != nil {
 		logger.Info("=== END RECONCILE (PENDING REQUEUE) ===", "requeueAfter", pendingResult.RequeueAfter)
 		reconcileResult = reconcileResultRequeued
@@ -287,7 +287,7 @@ func (r *UserReconciler) reconcileBusinessLogic(ctx context.Context, user *authv
 		return true, nil, err
 	}
 
-	// Handle immediate requeue if needed (e.g., Shadow Secret created)
+	// Handle immediate requeue if needed (e.g., a rotation just started)
 	if authResult != nil {
 		logger.Info("Authentication processing requires immediate requeue")
 		return authChanged, authResult, nil
@@ -324,6 +324,7 @@ func (r *UserReconciler) handleDeletion(ctx context.Context, user *authv1alpha1.
 		// retry — dropping it here would strip the safety net and orphan the
 		// resources the cleanup was unable to remove.
 		logger.Info("Cleaning up user resources")
+		r.AuthManager.ForgetKeys(user.UID)
 		if err := cleanup.CleanupUserResources(ctx, r.Client, user); err != nil {
 			logger.Error(err, "Cleanup failed, retaining finalizer to retry")
 			return err
