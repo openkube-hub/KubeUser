@@ -36,14 +36,17 @@ const (
 // blindDeletes lists the Deletes that carried no resourceVersion precondition.
 // staleGets makes the next n Gets of the named Secret answer NotFound, like a
 // cache that has not yet seen the object, or fail with getErr when it is set.
+// lateCreateErr lists the Creates that are carried out and then reported as
+// failed, like a request that timed out after the API server stored the object.
 type callRecorder struct {
-	staleGets    map[string]int
-	getErr       error
-	creates      []string
-	deletes      []string
-	blindDeletes []string
-	failDelete   map[string]bool
-	failCreate   map[string]error
+	lateCreateErr map[string]error
+	staleGets     map[string]int
+	getErr        error
+	creates       []string
+	deletes       []string
+	blindDeletes  []string
+	failDelete    map[string]bool
+	failCreate    map[string]error
 }
 
 func (c *callRecorder) funcs() interceptor.Funcs {
@@ -63,7 +66,10 @@ func (c *callRecorder) funcs() interceptor.Funcs {
 			if err := c.failCreate[obj.GetName()]; err != nil {
 				return err
 			}
-			return cli.Create(ctx, obj, opts...)
+			if err := cli.Create(ctx, obj, opts...); err != nil {
+				return err
+			}
+			return c.lateCreateErr[obj.GetName()]
 		},
 		Delete: func(ctx context.Context, cli client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			c.deletes = append(c.deletes, obj.GetName())

@@ -889,12 +889,8 @@ func TestEnsureCertKubeconfig_FullIssuance(t *testing.T) {
 	if !bytes.Equal(gotCert, signedPEM) {
 		t.Error("kubeconfig client-certificate-data is not the signed certificate")
 	}
-	// The key is dropped by the first pass that reads the kubeconfig back.
-	if statusChanged, requeue, err := ensureCert(cli, keys, user); err != nil || statusChanged || requeue {
-		t.Fatalf("pass after the issuing pass = (%v, %v, %v), want (false, false, nil)", statusChanged, requeue, err)
-	}
 	if keys.Len() != 0 {
-		t.Errorf("the store still holds %d keys once the kubeconfig was read back, want none", keys.Len())
+		t.Errorf("the store still holds %d keys after the issuing pass, want none", keys.Len())
 	}
 	block, _ := pem.Decode(gotCert)
 	if block == nil {
@@ -974,11 +970,8 @@ func TestIssuance_RestartStartsOver(t *testing.T) {
 			if rsaPublicKeyOfKeyPEM(t, gotKey).Equal(lostPub) {
 				t.Error("the kubeconfig holds the key of the process that went away")
 			}
-			if _, _, err := ensureCert(cli, after, user); err != nil {
-				t.Fatalf("pass after the issuing pass: %v", err)
-			}
 			if after.Len() != 0 {
-				t.Errorf("the store of the restarted process still holds %d keys once the kubeconfig was read back, want none", after.Len())
+				t.Errorf("the store of the restarted process still holds %d keys, want none", after.Len())
 			}
 		})
 	}
@@ -1025,52 +1018,192 @@ func TestIssuance_PersistFailureKeepsKey(t *testing.T) {
 	if !bytes.Equal(gotCert, signedPEM) {
 		t.Error("the retry wrote a different certificate than the one signed before the failure")
 	}
-	if _, _, err := ensureCert(cli, keys, aliceUser()); err != nil {
-		t.Fatalf("pass after the successful retry: %v", err)
-	}
 	if keys.Len() != 0 {
-		t.Errorf("the store still holds %d keys once the kubeconfig was read back, want none", keys.Len())
+		t.Errorf("the store still holds %d keys after the successful retry, want none", keys.Len())
 	}
 }
 
-// TestIssuance_StaleKubeconfigReadRepeatsTheSameWrite guards the pass that
-// runs right after the kubeconfig was written but still reads "not found"
-// from a cache that has not caught up. If the issuing pass had already
-// forgotten the key, that pass would generate a new one, find the signed CSR
-// bound to the old key, delete it and start a second issuance: a discarded
-// CSR, a pending request for a key nobody needs, and an AlreadyExists error
-// on the kubeconfig. With the key still held, the stale pass repeats the same
-// write and nothing changes.
-func TestIssuance_StaleKubeconfigReadRepeatsTheSameWrite(t *testing.T) {
+// TestIssuance_StaleKubeconfigReadLeavesCredentialUntouched covers the pass
+// that runs right after the kubeconfig was written but still reads "not
+// found" from a cache that has not caught up. The key was dropped when the
+// kubeconfig was written, so this pass cannot tell the stale read from a
+// missing credential and starts a second issuance with a new key: the signed
+// CSR is replaced by a pending request. That waste is accepted (the pending
+// request is removed by the next reissue or by the cluster's CSR cleanup).
+// What must hold is that the issued credential is not touched and that the
+// first pass with a current read ends the second issuance and drops its key.
+func TestIssuance_StaleKubeconfigReadLeavesCredentialUntouched(t *testing.T) {
 	rec := &callRecorder{}
 	cli := newRecordingClient(t, rec)
 	keys := keystore.New()
-	user := aliceUser()
 
-	keyPEM, signedPEM := runIssuance(t, cli, keys, user)
-	requestBefore := getCSR(t, cli).Spec.Request
-	rec.creates = nil
+	keyPEM, signedPEM := runIssuance(t, cli, keys, aliceUser())
 
 	rec.staleGets = map[string]int{"alice-kubeconfig": 2} // the near-expiry check and the steady-state read
 	if _, _, err := ensureCert(cli, keys, aliceUser()); err != nil {
 		t.Fatalf("pass with a stale kubeconfig read: %v", err)
 	}
-	if csr := getCSR(t, cli); csr == nil || !bytes.Equal(csr.Spec.Request, requestBefore) {
-		t.Fatal("the stale pass replaced the CSR of the finished issuance")
-	}
-	if containsName(rec.creates, "alice-csr") {
-		t.Errorf("the stale pass started a second issuance, Create calls = %v", rec.creates)
-	}
 	gotCert, _ := kubeconfigCredential(t, cli)
 	if gotKey := matchedKubeconfigKey(t, cli); !bytes.Equal(gotKey, keyPEM) || !bytes.Equal(gotCert, signedPEM) {
-		t.Error("the stale pass changed the issued credential")
+		t.Fatal("the stale pass changed the issued credential")
 	}
 
-	if _, _, err := ensureCert(cli, keys, aliceUser()); err != nil {
-		t.Fatalf("pass with a current read: %v", err)
+	statusChanged, requeue, err := ensureCert(cli, keys, aliceUser())
+	if err != nil || statusChanged || requeue {
+		t.Fatalf("pass with a current read = (%v, %v, %v), want (false, false, nil)", statusChanged, requeue, err)
 	}
 	if keys.Len() != 0 {
 		t.Errorf("the store still holds %d keys once the kubeconfig was read back, want none", keys.Len())
+	}
+	gotCert, _ = kubeconfigCredential(t, cli)
+	if gotKey := matchedKubeconfigKey(t, cli); !bytes.Equal(gotKey, keyPEM) || !bytes.Equal(gotCert, signedPEM) {
+		t.Error("the credential changed after the stale read was corrected")
+	}
+}
+
+// reissueUntilKubeconfig runs issuance passes, playing the signer whenever the
+// operator has approved a request, until alice-kubeconfig exists. It returns
+// the key and certificate of the new kubeconfig after checking they match.
+func reissueUntilKubeconfig(t *testing.T, cli client.Client, keys *keystore.Store) (keyPEM, certPEM []byte) {
+	t.Helper()
+	for pass := 1; pass <= 8 && getSecret(t, cli, "alice-kubeconfig") == nil; pass++ {
+		if _, _, err := ensureCert(cli, keys, aliceUser()); err != nil {
+			t.Fatalf("reissue pass %d: %v", pass, err)
+		}
+		if csr := getCSR(t, cli); csr != nil && !needsApproval(csr) && len(csr.Status.Certificate) == 0 {
+			signApprovedCSR(t, cli)
+		}
+	}
+	certPEM, _ = kubeconfigCredential(t, cli)
+	return matchedKubeconfigKey(t, cli), certPEM
+}
+
+// reissueEverything makes every certificate count as close to expiry, which
+// is how a certificate that is already inside the reissue threshold when it
+// is issued looks to the operator (a signer that caps the validity, or a
+// large KUBEUSER_ROTATION_THRESHOLD).
+const reissueEverything = "100000h"
+
+// TestNearExpiryReissue_RightAfterIssuanceUsesNewKey is the regression guard
+// for a reissue that reused the private key of the credential it replaced.
+// The near-expiry path deletes the kubeconfig and the CSR and ends the pass.
+// When that happened in the first pass after an issuance, the key of that
+// issuance was still held in memory, and the reissue requested its new
+// certificate for the same key: the kubeconfig was rewritten again and again
+// with new certificates for one private key. A reissue must always rekey,
+// also when the cleanup only got as far as deleting the kubeconfig.
+func TestNearExpiryReissue_RightAfterIssuanceUsesNewKey(t *testing.T) {
+	for _, failCSRDelete := range []bool{false, true} {
+		name := "cleanup succeeds"
+		if failCSRDelete {
+			name = "cleanup fails after deleting the kubeconfig"
+		}
+		t.Run(name, func(t *testing.T) {
+			rec := &callRecorder{}
+			cli := newRecordingClient(t, rec)
+			keys := keystore.New()
+			firstKey, firstCert := runIssuance(t, cli, keys, aliceUser())
+
+			t.Setenv("KUBEUSER_ROTATION_THRESHOLD", reissueEverything)
+			if failCSRDelete {
+				rec.failDelete = map[string]bool{"alice-csr": true}
+			}
+			_, requeue, err := ensureCert(cli, keys, aliceUser())
+			if failCSRDelete != (err != nil) || failCSRDelete == requeue {
+				t.Fatalf("near-expiry pass = (requeue %v, err %v) with failing CSR delete = %v", requeue, err, failCSRDelete)
+			}
+			if getSecret(t, cli, "alice-kubeconfig") != nil {
+				t.Fatal("the near-expiry pass left the kubeconfig in place")
+			}
+			rec.failDelete = nil
+			t.Setenv("KUBEUSER_ROTATION_THRESHOLD", "")
+
+			newKey, newCert := reissueUntilKubeconfig(t, cli, keys)
+			if bytes.Equal(newKey, firstKey) {
+				t.Fatal("the reissued kubeconfig holds the private key of the credential it replaced")
+			}
+			if bytes.Equal(newCert, firstCert) {
+				t.Error("the reissued kubeconfig holds the certificate of the credential it replaced")
+			}
+		})
+	}
+}
+
+// TestNearExpiryReissue_AfterAmbiguousWriteUsesNewKey guards the same rule
+// when the operator does not know that its kubeconfig write went through (the
+// request is reported as failed after the API server stored the object). The
+// key then stays in memory for the retry. If the certificate is inside the
+// reissue threshold, the next pass discards that kubeconfig, and it must
+// discard the held key with it, before the cleanup runs: otherwise the
+// reissue reuses the key, with or without a complete cleanup.
+func TestNearExpiryReissue_AfterAmbiguousWriteUsesNewKey(t *testing.T) {
+	for _, failCSRDelete := range []bool{false, true} {
+		name := "cleanup succeeds"
+		if failCSRDelete {
+			name = "cleanup fails after deleting the kubeconfig"
+		}
+		t.Run(name, func(t *testing.T) {
+			rec := &callRecorder{}
+			cli := newRecordingClient(t, rec)
+			keys := keystore.New()
+
+			var firstKey []byte
+			for pass := 1; pass <= 3; pass++ {
+				firstKey, _ = requeuePass(t, cli, keys, aliceUser())
+			}
+			signApprovedCSR(t, cli)
+			rec.lateCreateErr = map[string]error{"alice-kubeconfig": errors.New("injected timeout after the write")}
+			if _, _, err := ensureCert(cli, keys, aliceUser()); err == nil {
+				t.Fatal("the pass succeeded although the kubeconfig write was reported as failed")
+			}
+			rec.lateCreateErr = nil
+			if gotKey := matchedKubeconfigKey(t, cli); !bytes.Equal(gotKey, firstKey) {
+				t.Fatal("test setup: the kubeconfig write did not go through with the first key")
+			}
+
+			t.Setenv("KUBEUSER_ROTATION_THRESHOLD", reissueEverything)
+			if failCSRDelete {
+				rec.failDelete = map[string]bool{"alice-csr": true}
+			}
+			if _, _, err := ensureCert(cli, keys, aliceUser()); failCSRDelete != (err != nil) {
+				t.Fatalf("near-expiry pass err = %v with failing CSR delete = %v", err, failCSRDelete)
+			}
+			if getSecret(t, cli, "alice-kubeconfig") != nil {
+				t.Fatal("the near-expiry pass left the kubeconfig in place")
+			}
+			rec.failDelete = nil
+			t.Setenv("KUBEUSER_ROTATION_THRESHOLD", "")
+
+			if newKey, _ := reissueUntilKubeconfig(t, cli, keys); bytes.Equal(newKey, firstKey) {
+				t.Fatal("the reissued kubeconfig holds the private key of the credential it replaced")
+			}
+		})
+	}
+}
+
+// TestIssuance_KubeconfigDeletedRightAfterIssuanceYieldsNewKey guards the
+// documented behaviour of an out-of-band delete (it yields a new key) in the
+// one window where a key could still be at hand: right after the issuing
+// pass, before any other pass has run. The key must have left the store when
+// the kubeconfig was written; a key that is still held would be reused, and
+// with the CSR still in place the operator would hand back the very
+// credential that was deleted.
+func TestIssuance_KubeconfigDeletedRightAfterIssuanceYieldsNewKey(t *testing.T) {
+	rec := &callRecorder{}
+	cli := newRecordingClient(t, rec)
+	keys := keystore.New()
+	firstKey, firstCert := runIssuance(t, cli, keys, aliceUser())
+	if keys.Len() != 0 {
+		t.Fatalf("the store holds %d keys right after the kubeconfig was written, want none: the key is at rest now", keys.Len())
+	}
+
+	if err := cli.Delete(context.Background(), getSecret(t, cli, "alice-kubeconfig")); err != nil {
+		t.Fatalf("delete the kubeconfig out of band: %v", err)
+	}
+
+	newKey, newCert := reissueUntilKubeconfig(t, cli, keys)
+	if bytes.Equal(newKey, firstKey) || bytes.Equal(newCert, firstCert) {
+		t.Fatal("after an out-of-band delete the operator handed back the deleted credential")
 	}
 }
 

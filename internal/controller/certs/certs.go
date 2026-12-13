@@ -81,7 +81,7 @@ func EnsureCertKubeconfigWithDuration(ctx context.Context, r client.Client, keys
 	// kubeconfig; end the pass there, because the cached read that follows
 	// could still return the Secret that was just deleted and mistake it for
 	// an issued credential.
-	rotated, err := handleCertificateRotation(ctx, r, cfgSecretName, csrName, username, duration)
+	rotated, err := handleCertificateRotation(ctx, r, keys, user, cfgSecretName, csrName, duration)
 	if err != nil {
 		return false, false, err
 	}
@@ -146,9 +146,9 @@ func removeStaleKeySecrets(ctx context.Context, r client.Client, user *authv1alp
 
 // issueKubeconfig drives the initial issuance: key, CSR lifecycle, status
 // metadata, then the kubeconfig Secret. The key comes from keys and stays in
-// process memory until a later pass sees the kubeconfig that holds it. If the
-// process ends earlier the key is gone and the next process starts over with
-// a new one, replacing the CSR.
+// process memory until the kubeconfig holds it; it is forgotten as soon as
+// that write succeeds. If the process ends earlier the key is gone and the
+// next process starts over with a new one, replacing the CSR.
 func issueKubeconfig(ctx context.Context, r client.Client, keys *keystore.Store, user *authv1alpha1.User, csrName string, duration time.Duration, signerName, clusterName string) (bool, bool, error) {
 	keyPEM, _, err := keys.Acquire(user.UID)
 	if err != nil {
@@ -182,18 +182,27 @@ func issueKubeconfig(ctx context.Context, r client.Client, keys *keystore.Store,
 		return false, false, fmt.Errorf("failed to persist kubeconfig: %w", err)
 	}
 
-	// The key is not forgotten here but by the first pass that reads the
-	// kubeconfig back (Stage 3). A pass that still gets a stale "not found"
-	// from the cache then repeats this write with the same key and
-	// certificate, instead of starting a second issuance with a new key and
-	// replacing the CSR that was just used.
+	// The kubeconfig is now the only home of the key. It leaves the store at
+	// once, so that the store never holds a key that is also at rest: if this
+	// kubeconfig goes away (near-expiry reissue, out-of-band delete), the
+	// credential that replaces it always gets a new key. The price is a pass
+	// that still reads a stale "not found" from the cache right after this
+	// write: it starts a second issuance, which ends unused once the cache
+	// has caught up.
+	keys.Forget(user.UID)
 	return statusChanged, false, nil
 }
 
 // handleCertificateRotation checks whether the existing certificate is close
 // enough to expiry to be reissued and, if so, removes the kubeconfig and CSR so
 // that issuance starts over. It reports whether that cleanup ran.
-func handleCertificateRotation(ctx context.Context, r client.Client, cfgSecretName, csrName, username string, duration time.Duration) (bool, error) {
+//
+// A reissue always rekeys. Once the decision to discard the credential is
+// made, any key still held in memory for the User is discarded as well,
+// before the cleanup and whether or not the cleanup completes. A key can
+// still be held at this point when the write of the kubeconfig went through
+// but was reported as failed.
+func handleCertificateRotation(ctx context.Context, r client.Client, keys *keystore.Store, user *authv1alpha1.User, cfgSecretName, csrName string, duration time.Duration) (bool, error) {
 	rotationThreshold := getRotationThreshold(duration)
 	needsRotation, err := checkCertificateRotation(ctx, r, cfgSecretName, rotationThreshold)
 	if err != nil {
@@ -204,8 +213,10 @@ func handleCertificateRotation(ctx context.Context, r client.Client, cfgSecretNa
 		return false, nil
 	}
 
+	keys.Forget(user.UID)
+
 	logger := logf.FromContext(ctx)
-	logger.Info("Certificate needs rotation, cleaning up existing resources", "user", username)
+	logger.Info("Certificate needs rotation, cleaning up existing resources", "user", user.Name)
 	if err := cleanupCertificateResources(ctx, r, cfgSecretName, csrName); err != nil {
 		return false, fmt.Errorf("failed to cleanup certificate resources: %w", err)
 	}
@@ -772,8 +783,9 @@ func cleanupCertificateResources(ctx context.Context, r client.Client, cfgSecret
 		}
 	}
 
-	// The private key lived only in the kubeconfig that was just deleted, so
-	// the reissue that follows generates a new key.
+	// The kubeconfig that held the private key at rest is gone, and the
+	// caller has already dropped any key held in memory for this User, so the
+	// reissue that follows generates a new key.
 
 	return nil
 }
