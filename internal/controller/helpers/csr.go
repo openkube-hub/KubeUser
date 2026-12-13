@@ -15,6 +15,8 @@ import (
 	"fmt"
 
 	certv1 "k8s.io/api/certificates/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -82,22 +84,49 @@ func VerifyCertificateMatchesKey(certPEM, keyPEM []byte) error {
 // DiscardCSRUnlessCertificateMatchesKey checks the certificate issued for csr
 // against the held private key. On a mismatch the CSR is deleted, so the next
 // pass creates a fresh request for the held key, and an error is returned; the
-// caller must not write the certificate anywhere. The delete names the UID
-// that was read, so a CSR recreated under the same name in the meantime is
-// left alone.
+// caller must not write the certificate anywhere.
 func DiscardCSRUnlessCertificateMatchesKey(ctx context.Context, c client.Client, csr *certv1.CertificateSigningRequest, keyPEM []byte) error {
 	mismatch := VerifyCertificateMatchesKey(csr.Status.Certificate, keyPEM)
 	if mismatch == nil {
 		return nil
 	}
+	if err := DeleteCSRExact(ctx, c, csr); err != nil {
+		return fmt.Errorf("issued certificate of CSR %s rejected (%v) and the CSR could not be deleted: %w", csr.Name, mismatch, err)
+	}
+	return fmt.Errorf("issued certificate of CSR %s rejected, deleted the CSR so the next pass requests a new one: %w", csr.Name, mismatch)
+}
+
+// DeleteCSRExact removes the CSR that was read so that the operator can create
+// its own request under the same deterministic name. Finalizers are stripped
+// first: the name has to become free, and a request pinned by a finalizer
+// would otherwise hold it for as long as its creator likes. The delete names
+// the UID that was read. An object that is already gone, or that the delete
+// finds replaced by another one, counts as removed; the caller's Create then
+// reports the newcomer. A failed finalizer patch (including a conflict with a
+// concurrent change) is returned, nothing is deleted, and the next pass reads
+// the object again. The caller's object is not modified.
+func DeleteCSRExact(ctx context.Context, c client.Client, csr *certv1.CertificateSigningRequest) error {
+	if len(csr.Finalizers) > 0 {
+		unpinned := csr.DeepCopy()
+		unpinned.Finalizers = nil
+		patch := client.MergeFromWithOptions(csr, client.MergeFromWithOptimisticLock{})
+		if err := c.Patch(ctx, unpinned, patch); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			return fmt.Errorf("remove finalizers of CSR %s: %w", csr.Name, err)
+		}
+	}
 	var opts []client.DeleteOption
 	if uid := csr.UID; uid != "" {
 		opts = append(opts, client.Preconditions{UID: &uid})
 	}
-	if err := client.IgnoreNotFound(c.Delete(ctx, csr, opts...)); err != nil {
-		return fmt.Errorf("issued certificate of CSR %s rejected (%v) and the CSR could not be deleted: %w", csr.Name, mismatch, err)
+	target := &certv1.CertificateSigningRequest{ObjectMeta: metav1.ObjectMeta{Name: csr.Name}}
+	err := c.Delete(ctx, target, opts...)
+	if err == nil || apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		return nil
 	}
-	return fmt.Errorf("issued certificate of CSR %s rejected, deleted the CSR so the next pass requests a new one: %w", csr.Name, mismatch)
+	return err
 }
 
 func parseRSAPrivateKeyPEM(keyPEM []byte) (*rsa.PrivateKey, error) {

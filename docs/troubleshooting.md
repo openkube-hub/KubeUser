@@ -43,8 +43,7 @@ kubectl auth can-i create certificatesigningrequests \
 
 ## CSR Stuck at `Approved` — No Kubeconfig Secret
 
-**Symptom:** the `User` stays in `Pending`, the transient
-`<username>-issuance-temp` secret exists but `<username>-kubeconfig` never
+**Symptom:** the `User` stays in `Pending`, `<username>-kubeconfig` never
 appears, and the controller logs
 `Waiting for certificate to be issued` on every reconcile.
 

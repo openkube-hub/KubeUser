@@ -34,7 +34,7 @@ func TestReconcileAuthenticationDoesNotLazilyInitializeAuthManager(t *testing.T)
 
 	// With the racy lazy init removed, reconcileAuthentication must not
 	// resurrect AuthManager on the fly. The Ensure call will nil-deref; that
-	// panic is expected here — the assertion below is what guards the fix.
+	// panic is expected here; the assertion below is what guards the fix.
 	func() {
 		defer func() { _ = recover() }()
 		_, _, _ = r.reconcileAuthentication(context.Background(), user)

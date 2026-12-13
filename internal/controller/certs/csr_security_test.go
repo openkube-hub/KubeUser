@@ -100,7 +100,7 @@ func TestGetOrCreateCSR_ReplacesAttackerPreplantedCSR(t *testing.T) {
 		t.Fatalf("getOrCreateCSR: %v", err)
 	}
 	if got != nil {
-		t.Fatalf("expected nil (indicating the attacker CSR was deleted and a fresh one created for requeue), got a returned CSR — attacker CSR was reused, this is the #114 impersonation bug")
+		t.Fatalf("expected nil (indicating the attacker CSR was deleted and a fresh one created for requeue), got a returned CSR: attacker CSR was reused, this is the #114 impersonation bug")
 	}
 
 	// Verify the CSR now stored under the deterministic name is bound to the
@@ -122,7 +122,7 @@ func TestGetOrCreateCSR_ReplacesAttackerPreplantedCSR(t *testing.T) {
 		t.Fatalf("unexpected replacement CSR key type %T", req.PublicKey)
 	}
 	if pub.Equal(&attackerKey.PublicKey) {
-		t.Fatalf("replacement CSR is bound to the attacker's public key — #114 regression")
+		t.Fatalf("replacement CSR is bound to the attacker's public key: #114 regression")
 	}
 	if !pub.Equal(&operatorKey.PublicKey) {
 		t.Fatalf("replacement CSR is not bound to the operator's public key")
@@ -160,7 +160,7 @@ func TestApproveCSR_RefusesCSRThatDoesNotMatchOperatorKey(t *testing.T) {
 
 	err := approveCSR(context.Background(), cli, attackerCSR, csrName, username, operatorKeyPEM, signerName)
 	if err == nil {
-		t.Fatalf("approveCSR accepted an attacker CSR — #114 regression (approver signed a request whose key was not the operator's)")
+		t.Fatalf("approveCSR accepted an attacker CSR: #114 regression (approver signed a request whose key was not the operator's)")
 	}
 	if !strings.Contains(err.Error(), "public key") {
 		t.Fatalf("expected error to reference public-key mismatch, got: %v", err)
@@ -198,7 +198,7 @@ func TestApproveCSR_RefusesUnexpectedSubjectOrganization(t *testing.T) {
 
 	err := approveCSR(context.Background(), cli, orgCSR, csrName, username, operatorKeyPEM, signerName)
 	if err == nil {
-		t.Fatalf("approveCSR accepted a CSR carrying Subject.Organization — attacker group-injection would be signed")
+		t.Fatalf("approveCSR accepted a CSR carrying Subject.Organization: attacker group-injection would be signed")
 	}
 	if !strings.Contains(err.Error(), "Organization") {
 		t.Fatalf("expected error to reference Subject.Organization, got: %v", err)

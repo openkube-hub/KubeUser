@@ -82,8 +82,10 @@ func main() {
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", true,
 		"Enable leader election for controller manager. Defaults to true so HA "+
-			"deployments (replicas > 1) elect a single active manager."+
-			"Pass --leader-elect=false for single-replica deployments.")
+			"deployments (replicas > 1) elect a single active manager. "+
+			"Required whenever more than one replica runs: in-flight private keys are "+
+			"held in the memory of the active manager. "+
+			"Pass --leader-elect=false only for single-replica deployments.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", true,
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
 	flag.StringVar(&webhookCertPath, "webhook-cert-path", "", "The directory that contains the webhook certificate.")
@@ -205,6 +207,15 @@ func main() {
 	// always authoritative — no further conditional logic needed.
 	shutdownGracePeriod := shutdownGracePeriodFlag
 	setupLog.Info("graceful shutdown configured", "timeout", shutdownGracePeriod)
+
+	if !enableLeaderElection {
+		// The private key of a credential that is being issued or rotated is
+		// held in the memory of one process. Two active managers would each
+		// hold a different key for the same User and replace each other's
+		// CSR.
+		setupLog.Info("WARNING: leader election is disabled. Run exactly one replica: " +
+			"with more than one active manager, issuance and rotation cannot complete reliably")
+	}
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                        scheme,

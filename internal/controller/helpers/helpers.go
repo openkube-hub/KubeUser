@@ -381,9 +381,10 @@ func RemoveString(slice []string, s string) []string {
 }
 
 // IsOwnedByUser reports whether obj carries an OwnerReference whose Kind is
-// "User" and whose UID matches the given User. Used as a trust check on
-// resources with deterministic names (shadow Secret, pending-key Secret) so a resource
-// planted by someone other than the operator is not silently resumed from.
+// "User" and whose UID matches the given User. It is a hint about provenance
+// and nothing more: whoever creates an object can write this reference. It is
+// only used to decide whether a leftover <user>-key Secret may be deleted,
+// never to decide whether key material can be trusted (issue #146).
 func IsOwnedByUser(obj metav1.Object, user *authv1alpha1.User) bool {
 	if obj == nil || user == nil {
 		return false
@@ -394,26 +395,6 @@ func IsOwnedByUser(obj metav1.Object, user *authv1alpha1.User) bool {
 		}
 	}
 	return false
-}
-
-// IsControlledByUser reports whether the controller owner reference of obj
-// names exactly this User: API group and version, kind, name and UID. It is
-// stricter than IsOwnedByUser on purpose. The controller only watches Secrets
-// through their controller owner reference, so an object that passes this
-// check always wakes the reconciler when it appears, while one that merely
-// lists the User among its owners could sit unnoticed until the next timer.
-// Like IsOwnedByUser it is a provenance check, not authentication: a party
-// that can create the object can also write this reference.
-func IsControlledByUser(obj metav1.Object, user *authv1alpha1.User) bool {
-	if obj == nil || user == nil {
-		return false
-	}
-	ref := metav1.GetControllerOf(obj)
-	return ref != nil &&
-		ref.APIVersion == authv1alpha1.GroupVersion.String() &&
-		ref.Kind == "User" &&
-		ref.Name == user.Name &&
-		ref.UID == user.UID
 }
 
 // SemanticTimePtrMatch compares two *metav1.Time pointers safely, handling nil cases.

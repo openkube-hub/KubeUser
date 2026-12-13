@@ -102,7 +102,7 @@ kubectl --kubeconfig alice.kubeconfig get pods -A
 
 - [x] **声明式 User CRD** —— 支持状态跟踪、Conditions 与 Finalizer,确保资源生命周期干净可控
 - [x] **自动证书签发** —— 与 Kubernetes CSR API 无缝集成
-- [x] **有状态的轮换引擎** —— 基于 **Shadow Secret** 模式的可恢复多步轮换;控制器重启后可断点续跑
+- [x] **多步轮换引擎**:新私钥在切换前仅保存在控制器内存中;控制器重启后,未完成的轮换会用新密钥重新开始,现有 kubeconfig 在此期间保持有效
 - [x] **原子化 Secret 更新**:零停机的凭据切换,只需对 `<username>-kubeconfig` 进行一次写入,要么完整生效,要么完全不生效
 - [x] **动态 RBAC 协调** —— 自动管理 RoleBinding 与 ClusterRoleBinding
 - [x] **Mutating 与 Validating Webhook** —— 通过 cert-manager CA 注入的 TLS 保护

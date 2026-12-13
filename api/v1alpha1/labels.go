@@ -22,16 +22,19 @@ const GroupName = "auth.openkube.io"
 const (
 	UserLabel     = GroupName + "/user"     // value: <username>
 	RotationLabel = GroupName + "/rotation" // value: "true" during a rotation
-	ShadowLabel   = GroupName + "/shadow"   // value: "true" on the temp Secret
+	ShadowLabel   = GroupName + "/shadow"   // retired: no longer written, see below
 	RenewalLabel  = GroupName + "/renewal"  // value: "true" on the renewal CSR
 )
 
-// CSRNameAnnotation is the key used on a rotation Shadow Secret to record
-// the name of the in-flight CSR. It lives on metadata.annotations (not in
-// data) because the CSR object itself is cluster-visible — the name is
-// not secret. The writer (createShadowSecretForRotation) and every reader
-// must reference this constant; typing the literal at a call site is the
-// drift pattern that produced the silent rotation desync bug.
+// ShadowLabel (above) and CSRNameAnnotation are retired. Up to v0.2.0 the
+// controller parked the private key of a rotation in progress in the Secret
+// <user>-rotation-temp, marked it with ShadowLabel and recorded the name of
+// the in-flight CSR in CSRNameAnnotation. Since the fix for issue #146 the key
+// of an in-flight rotation lives in controller memory only, no such Secret is
+// created, and the renewal CSR name is derived from the User on every pass.
+// The controller neither writes nor reads either value. The constants are
+// kept because the label is part of the public contract described above and
+// objects created by older releases may still carry them.
 const CSRNameAnnotation = GroupName + "/csr-name"
 
 // UserFinalizer holds User deletion until controller cleanup completes.

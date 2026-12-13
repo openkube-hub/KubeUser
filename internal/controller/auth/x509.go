@@ -8,10 +8,12 @@ import (
 	authv1alpha1 "github.com/openkube-hub/KubeUser/api/v1alpha1"
 	"github.com/openkube-hub/KubeUser/internal/controller/certs"
 	"github.com/openkube-hub/KubeUser/internal/controller/helpers"
+	"github.com/openkube-hub/KubeUser/internal/controller/keystore"
 	"github.com/openkube-hub/KubeUser/internal/controller/metrics"
 	"github.com/openkube-hub/KubeUser/internal/controller/renewal"
 	certv1 "k8s.io/api/certificates/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -26,6 +28,11 @@ type X509Provider struct {
 	signerName        string // CSR signer name; see docs/cluster-compatibility.md
 	clusterName       string // Configurable kubeconfig cluster name
 	metrics           *metrics.Recorder
+	// issuanceKeys holds the private key of each initial issuance or reissue
+	// in progress, in process memory only. Rotation keys are held separately
+	// by the rotation manager, so a key generated for one flow is never picked
+	// up by the other.
+	issuanceKeys *keystore.Store
 }
 
 // NewX509Provider creates a new x509 auth provider with configurable signer
@@ -44,13 +51,42 @@ func NewX509Provider(c client.Client, eventRecorder record.EventRecorder, signer
 		signerName:        signerName,
 		clusterName:       clusterName,
 		metrics:           metricsRecorder,
+		issuanceKeys:      keystore.New(),
 	}
+}
+
+// abandonStaleRotation ends a rotation that no gate asks for any more. A
+// rotation only makes progress while a gate is open, so a User that reaches
+// this point in the Renewing phase would stay there: the process that started
+// the rotation is gone, the reason for it went away (the TTL was changed back,
+// auto-renewal was switched off), or the rotation already completed and its
+// final status write was lost. The key of the unfinished attempt, if this
+// process holds one, is dropped, and the phase is handed back to the normal
+// status calculation. If a gate opens again, the rotation starts over with a
+// new key. It reports whether the status was changed.
+func (p *X509Provider) abandonStaleRotation(ctx context.Context, user *authv1alpha1.User) bool {
+	if user.Status.Phase != authv1alpha1.PhaseRenewing {
+		return false
+	}
+	logf.FromContext(ctx).Info("No rotation is due for a User in the Renewing phase, clearing the stale rotation state",
+		"user", user.Name, "rotationStep", user.Status.RotationStep)
+	p.rotationManager.ForgetKey(user.UID)
+	user.Status.Phase = authv1alpha1.PhaseActive
+	user.Status.RotationStep = ""
+	user.Status.Message = "No certificate rotation in progress"
+	return true
+}
+
+// ForgetKeys drops every in-memory key held for the User with this UID.
+func (p *X509Provider) ForgetKeys(uid types.UID) {
+	p.issuanceKeys.Forget(uid)
+	p.rotationManager.ForgetKey(uid)
 }
 
 // Ensure creates or updates x509 certificates and kubeconfig for the user.
 // Returns (statusChanged bool, result *ctrl.Result, error) where:
 // - statusChanged: true if user.Status fields (ExpiryTime, NextRenewalAt, Phase, etc.) were modified in memory
-// - result: non-nil if immediate requeue is needed (CSR pending, Shadow Secret created, etc.)
+// - result: non-nil if immediate requeue is needed (CSR pending, rotation started, etc.)
 // - error: actual error that should stop reconciliation
 // This method does NOT perform any r.Status().Update() calls - it only modifies the user object in memory.
 // The caller (main controller orchestrator) is responsible for persisting status changes to etcd.
@@ -135,7 +171,7 @@ func (p *X509Provider) Ensure(ctx context.Context, user *authv1alpha1.User) (boo
 				return true, nil, fmt.Errorf("certificate renewal failed: %w", err)
 			}
 
-			// Handle immediate requeue if needed (e.g., Shadow Secret created)
+			// Handle immediate requeue if needed (e.g., a rotation just started)
 			if result != nil {
 				logger.Info("Certificate rotation requires immediate requeue")
 				return statusChanged, result, nil
@@ -150,9 +186,13 @@ func (p *X509Provider) Ensure(ctx context.Context, user *authv1alpha1.User) (boo
 		}
 	}
 
+	// Neither rotation gate is open. A Renewing phase left behind is stale.
+	rotationAbandoned := p.abandonStaleRotation(ctx, user)
+
 	// Use existing certificate logic for initial creation or non-renewal updates
 	// CRITICAL: Capture statusChanged from certs package to bubble up to orchestrator
-	statusChanged, requeueNeeded, err := certs.EnsureCertKubeconfigWithDuration(ctx, p.client, user, duration, p.signerName, p.clusterName)
+	statusChanged, requeueNeeded, err := certs.EnsureCertKubeconfigWithDuration(ctx, p.client, p.issuanceKeys, user, duration, p.signerName, p.clusterName)
+	statusChanged = statusChanged || rotationAbandoned
 	if err != nil {
 		return statusChanged, nil, fmt.Errorf("failed to ensure certificate kubeconfig: %v", err)
 	}

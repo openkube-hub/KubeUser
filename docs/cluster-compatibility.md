@@ -16,6 +16,13 @@ inside the operator:
    custom signer satisfies it only if its CA was wired into the API server by
    the cluster operator.
 
+3. **A signer that answers promptly.** The private key of a request in flight
+   is held in the memory of the controller and is not used after 24 hours. A
+   signer set through `KUBEUSER_SIGNER_NAME` that takes longer than 24 hours,
+   or longer than the controller pod stays up, can never complete a request:
+   every restart and every expired key starts over with a new CSR. The default
+   signer answers within seconds.
+
 A cluster that approves CSRs but never populates `.status.certificate`, or
 whose signer uses a CA the API server does not trust for client auth, cannot
 be served by KubeUser. The operator will keep the `User` in `Pending`

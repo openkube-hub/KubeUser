@@ -25,10 +25,36 @@ for those releases are on the
 - **Downgrading to v0.2.0** recreates a `<user>-key` Secret holding a new key
   unrelated to the one in the kubeconfig. This is harmless for credentials:
   the existing kubeconfig keeps working, and the next rotation on v0.2.0
-  overwrites both Secrets with a matching pair. A User that was in the middle
-  of its first issuance at the time of the downgrade can keep an unused
-  `<user>-issuance-temp` Secret, which is safe to delete by hand. An address
-  in `spec.email` is a separate matter, see the next note.
+  overwrites both Secrets with a matching pair. An address in `spec.email` is
+  a separate matter, see the note on re-applying the CRD below.
+- **Restarting the controller restarts issuances and rotations that are in
+  flight.** The private key of a credential that is being issued or rotated is
+  now held only in the memory of the controller process. After a restart, a
+  crash or a leader change, an unfinished issuance or rotation starts over
+  with a new key and a new CSR. During a rotation the existing kubeconfig is
+  not touched until the new one is written, so a credential in use stays
+  valid; a User waiting for its first kubeconfig, or for the near-expiry
+  reissue used when `autoRenew` is off (which deletes the old kubeconfig
+  first), waits a little longer. This applies
+  to the upgrade itself: an issuance or rotation in flight during the upgrade
+  starts over, and a `<user>-rotation-temp` Secret left by the old version is
+  deleted without being read. A key is not used after 24 hours, so a signer
+  that needs longer than that, or longer than the controller stays up, can
+  never complete a request. See #146.
+- **Leader election is required with more than one replica.** It is on by
+  default. With `--leader-elect=false` and several replicas, each pod would
+  hold a different in-memory key for the same User and they would keep
+  replacing each other's CSR. The controller logs a warning at startup when
+  leader election is off. See #146.
+- **`<user>-issuance-temp` and `<user>-rotation-temp` are reserved Secret
+  names in the operator namespace.** The controller creates nothing there,
+  never reads what it finds there, and deletes it when it reconciles that
+  User. Do not use these names for your own Secrets. It is still good practice
+  to grant `create` on Secrets in the operator namespace to the controller
+  only. See #146.
+- **The fix for #146 is complete only when every old controller pod is gone.**
+  During a rolling update a pod of the old version that still holds the leader
+  lease keeps trusting `<user>-rotation-temp`.
 - **Re-apply the CRD if Helm does not manage it for you, and set `spec.email`
   only after the new controller is fully rolled out.** This release adds
   `spec.email`, `status.bootstrapPhase` and `status.bootstrapTokenExpiresAt` to
@@ -43,6 +69,29 @@ for those releases are on the
   `status.bootstrapTokenExpiresAt` on every status write. Both happen without
   an error. Nothing writes the status fields in this release, so today only
   the address can be lost.
+
+### Security
+- **A planted key Secret can no longer supply the private key of a user's
+  certificate.** A caller with `create` on Secrets in the operator namespace
+  and `get` on Users could create `<user>-rotation-temp` holding their own
+  private key and an owner reference forged from the User's UID, which is
+  readable. The operator took the Secret for its own unfinished rotation,
+  requested and approved a certificate for that key and wrote the key into
+  `<user>-kubeconfig`, giving the caller a working credential for that user.
+  Affected: every release that resumes a rotation from `<user>-rotation-temp`,
+  including v0.1.0 and v0.2.0; the owner-reference check added for #115 does
+  not prevent it. The controller now never reads key material from the API
+  server: in-flight keys are generated and held in process memory, and
+  anything at the two reserved names is deleted unread. Kubernetes cannot
+  revoke a client certificate that was already issued, so the upgrade does not
+  invalidate a certificate obtained this way. If you suspect abuse, force a
+  reissue of the affected Users (delete `<user>-kubeconfig`, or change
+  `spec.auth.ttl` by more than 10%, and check that `client-key-data` changed)
+  so that the kubeconfig holds a key only the controller generated, and review
+  the API server audit log for Secrets created at these names and for the
+  CSRs of those Users. The earlier certificate stays valid until it expires;
+  to cut access off sooner, remove the User's role bindings or replace the
+  User with one of a different name. See #146.
 
 ### Added
 - **`spec.email`, `status.bootstrapPhase` and
@@ -59,24 +108,45 @@ for those releases are on the
 ### Changed
 - **The private key is stored in one Secret instead of two.** Initial issuance
   no longer writes `<user>-key`. While the CSR is created, approved and signed,
-  the key is held in a transient `<user>-issuance-temp` Secret (owned by the
-  User) that is deleted as soon as `<user>-kubeconfig` is written. The
-  finalizer still deletes a `<user>-key` by name for one more release, to cover
-  Users deleted before their first reconcile on this version; this also removes
-  a Secret the migration left in place. The name `<user>-issuance-temp` in the
-  operator namespace is reserved: the controller deletes anything it finds
-  there that is not the pending key of an issuance in progress, including in
-  the pass that removes an expiring kubeconfig for reissue. A pending key is
-  only accepted when the User is its controller owner. See #101.
+  the key is held in controller memory and nowhere else; it is written once,
+  into `<user>-kubeconfig`. The finalizer still deletes a `<user>-key` by name
+  for one more release, to cover Users deleted before their first reconcile on
+  this version; this also removes a Secret the migration left in place. See
+  #101.
+- **Rotation no longer writes `<user>-rotation-temp`.** The new key of a
+  rotation is held in controller memory until the flip writes it into
+  `<user>-kubeconfig`, and the renewal CSR name is derived from the User on
+  every pass. The label `auth.openkube.io/shadow` and the annotation
+  `auth.openkube.io/csr-name` are no longer written or read. The finalizer
+  deletes both reserved names by name. See #146.
+- **Rotation error metric values changed.** The `error_type` label of the
+  rotation error counter no longer takes the values `shadow_secret_check` and
+  `shadow_secret_untrusted`; `key_generation` is new. Update dashboards or
+  alerts that filter on the removed values. The Warning events
+  `ShadowSecretUntrusted` and `RotationCorrupted` are gone as well: a Secret
+  found at a reserved name is deleted and reported in the controller log
+  only. `status.rotationStep` no longer takes the value `GeneratingKey`; it
+  stays in the CRD enum for compatibility. See #146.
+- **A CSR that the controller replaces is removed even when it carries
+  finalizers.** A CSR found under a deterministic name that does not match
+  the controller's key is stripped of its finalizers and deleted by UID before
+  a new one is created, and a CSR that is already terminating is never
+  approved. See #146.
 
 ### Fixed
+- **A User no longer stays in `Renewing` when no rotation is due.** A rotation
+  only makes progress while its trigger holds (renewal due, or a TTL change).
+  A User left in `Renewing` after that trigger went away, after a restart, or
+  after a lost status write stayed there until the next renewal, or forever
+  with `autoRenew: false`. Such a User is now put back to its normal phase,
+  and an unfinished rotation starts over if it becomes due again. See #146.
 - **The rotation flip is a single atomic write.** Rotation used to update
   `<user>-key` and then `<user>-kubeconfig`, with a best-effort rollback if the
   second write failed, so a crash between the two could leave the Secrets
   holding different keys. The flip now updates only `<user>-kubeconfig`, which
   the API server applies entirely or not at all; there is no rollback path, and
   a failed write is retried on the next reconcile with the same key and
-  certificate. See #101.
+  certificate, as long as the controller process is still the same. See #101.
 - **An unowned leftover `<user>-key` no longer blocks reconciliation.**
   Releases before v0.1.0 wrote `<user>-key` without an owner reference, and
   since v0.1.0 such a Secret was refused as untrusted on every reconcile, which

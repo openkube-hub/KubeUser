@@ -53,7 +53,7 @@ func genCSRPEM(t *testing.T, key *rsa.PrivateKey, cn string, org []string) []byt
 // TestValidateCSRForApproval_RejectsKeyMismatch is the regression guard for
 // issue #114 on the renewal path. The pre-fix validator inspected signer,
 // usages, labels, and CN, but never verified that the CSR's public key came
-// from the operator's shadow-secret key. A CSR that satisfies every metadata
+// from the operator-held rotation key. A CSR that satisfies every metadata
 // check but is signed with an attacker's key must be rejected.
 func TestValidateCSRForApproval_RejectsKeyMismatch(t *testing.T) {
 	rm := NewRotationManager(nil, nil, certv1.KubeAPIServerClientSignerName, "", nil)
@@ -79,7 +79,7 @@ func TestValidateCSRForApproval_RejectsKeyMismatch(t *testing.T) {
 
 	err := rm.validateCSRForApproval(csr, "alice", operatorKeyPEM)
 	if err == nil {
-		t.Fatalf("validateCSRForApproval accepted a CSR whose public key differs from the operator-held key — #114 regression (attacker can impersonate any managed user)")
+		t.Fatalf("validateCSRForApproval accepted a CSR whose public key differs from the operator-held key: #114 regression (attacker can impersonate any managed user)")
 	}
 	if !strings.Contains(err.Error(), "public key") {
 		t.Fatalf("expected error to reference public-key mismatch, got: %v", err)
@@ -113,7 +113,7 @@ func TestValidateCSRForApproval_RejectsSubjectOrganization(t *testing.T) {
 
 	err := rm.validateCSRForApproval(csr, "alice", operatorKeyPEM)
 	if err == nil {
-		t.Fatalf("validateCSRForApproval accepted a CSR carrying Subject.Organization — attacker group-injection")
+		t.Fatalf("validateCSRForApproval accepted a CSR carrying Subject.Organization: attacker group-injection")
 	}
 	if !strings.Contains(err.Error(), "Organization") {
 		t.Fatalf("expected error to reference Subject.Organization, got: %v", err)
@@ -130,8 +130,8 @@ func TestValidateCSRForApproval_UsesCallerSuppliedUsernameNotLabels(t *testing.T
 
 	operatorKeyPEM, operatorKey := genKeyPEM(t)
 
-	// CSR whose labels claim "victim" but whose Subject.CommonName is "victim"
-	// — the operator is actually rotating "someone-else", so the CN check
+	// CSR whose labels claim "victim" but whose Subject.CommonName is "victim":
+	// the operator is actually rotating "someone-else", so the CN check
 	// against the caller-supplied username must fail even though labels agree
 	// with the CSR.
 	csr := &certv1.CertificateSigningRequest{
@@ -152,7 +152,7 @@ func TestValidateCSRForApproval_UsesCallerSuppliedUsernameNotLabels(t *testing.T
 
 	err := rm.validateCSRForApproval(csr, "someone-else", operatorKeyPEM)
 	if err == nil {
-		t.Fatalf("validateCSRForApproval trusted CSR-supplied labels for expected username instead of the caller's — attacker relabels the pre-planted CSR to whatever passes the CN check")
+		t.Fatalf("validateCSRForApproval trusted CSR-supplied labels for expected username instead of the caller's: attacker relabels the pre-planted CSR to whatever passes the CN check")
 	}
 	if !strings.Contains(err.Error(), "common name") {
 		t.Fatalf("expected error to reference CN mismatch, got: %v", err)
@@ -162,7 +162,7 @@ func TestValidateCSRForApproval_UsesCallerSuppliedUsernameNotLabels(t *testing.T
 // TestEnsureCSRExists_ReplacesAttackerPreplantedCSR exercises the full "found
 // existing CSR" branch of the renewal path with a fake client and asserts the
 // pre-planted attacker CSR is deleted and replaced with one bound to the
-// shadow-secret key.
+// operator-held rotation key.
 func TestEnsureCSRExists_ReplacesAttackerPreplantedCSR(t *testing.T) {
 	t.Setenv("KUBEUSER_NAMESPACE", "kubeuser")
 
@@ -231,7 +231,7 @@ func TestEnsureCSRExists_ReplacesAttackerPreplantedCSR(t *testing.T) {
 		t.Fatalf("unexpected replacement CSR key type %T", req.PublicKey)
 	}
 	if pub.Equal(&attackerKey.PublicKey) {
-		t.Fatalf("replacement CSR is still bound to the attacker's public key — #114 regression")
+		t.Fatalf("replacement CSR is still bound to the attacker's public key: #114 regression")
 	}
 	if !pub.Equal(&operatorKey.PublicKey) {
 		t.Fatalf("replacement CSR is not bound to the operator's public key")

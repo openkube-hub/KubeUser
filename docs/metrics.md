@@ -32,7 +32,7 @@ Counter tracking certificate rotation errors.
 Labels:
 - `namespace`: User namespace
 - `user`: User name
-- `error_type`: Error category (`csr_approval`, `atomic_flip`, `shadow_secret_check`, etc.)
+- `error_type`: Error category (`csr_approval`, `atomic_flip`, `key_generation`)
 
 ### User Status
 

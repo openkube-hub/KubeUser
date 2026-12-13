@@ -1,11 +1,20 @@
 package auth
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"strings"
 	"testing"
 	"time"
 
 	authv1alpha1 "github.com/openkube-hub/KubeUser/api/v1alpha1"
+	"github.com/openkube-hub/KubeUser/internal/controller/certs"
 	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -14,6 +23,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func TestX509Provider_Ensure(t *testing.T) {
@@ -98,6 +108,146 @@ func missingKubeconfigUser(renewBefore *metav1.Duration, remaining time.Duration
 	}
 }
 
+// keyTestNamespace is the operator namespace of the key-handling tests.
+const keyTestNamespace = "kubeuser"
+
+// renewalCSRName is the rotation CSR of the User built by missingKubeconfigUser.
+const renewalCSRName = "alice-renewal-12345678"
+
+// createLog records, as "Kind/name", every object the code under test creates.
+type createLog struct{ created []string }
+
+func (l *createLog) count(prefix string) int {
+	n := 0
+	for _, entry := range l.created {
+		if strings.HasPrefix(entry, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// newKeyTestClient builds a fake client holding the operator namespace and
+// objs. Every Create that goes through it is written to log.
+func newKeyTestClient(t *testing.T, log *createLog, objs ...ctrlclient.Object) ctrlclient.Client {
+	t.Helper()
+	t.Setenv("KUBEUSER_NAMESPACE", keyTestNamespace)
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{authv1alpha1.AddToScheme, corev1.AddToScheme, certv1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatalf("scheme: %v", err)
+		}
+	}
+	objs = append(objs, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: keyTestNamespace}})
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+				switch obj.(type) {
+				case *corev1.Secret:
+					log.created = append(log.created, "Secret/"+obj.GetName())
+				case *certv1.CertificateSigningRequest:
+					log.created = append(log.created, "CSR/"+obj.GetName())
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}).Build()
+}
+
+// issuedUserWithKubeconfig returns a User whose certificate was issued an hour
+// ago with the desired TTL, and the kubeconfig Secret that holds it. With
+// renewalDue the status says the renewal time has passed.
+func issuedUserWithKubeconfig(t *testing.T, renewalDue bool) (*authv1alpha1.User, *corev1.Secret) {
+	t.Helper()
+	const ttl = 2160 * time.Hour
+	issuedAt := time.Now().Add(-time.Hour)
+	user := missingKubeconfigUser(nil, ttl-time.Hour)
+	if renewalDue {
+		due := metav1.NewTime(time.Now().Add(-time.Minute))
+		user.Status.NextRenewalAt = &due
+	}
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: user.Name},
+		NotBefore:    issuedAt,
+		NotAfter:     issuedAt.Add(ttl),
+	}, &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: user.Name}}, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	kubeconfig, err := certs.BuildCertKubeconfig("https://kubernetes.default.svc", []byte("ca"), certPEM, keyPEM, user.Name)
+	if err != nil {
+		t.Fatalf("build kubeconfig: %v", err)
+	}
+	return user, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: user.Name + "-kubeconfig", Namespace: keyTestNamespace},
+		Data:       map[string][]byte{"config": kubeconfig},
+	}
+}
+
+// csrPublicKey returns the public key requested by the named CSR, or nil when
+// no such CSR exists.
+func csrPublicKey(t *testing.T, cli ctrlclient.Client, name string) []byte {
+	t.Helper()
+	var csr certv1.CertificateSigningRequest
+	err := cli.Get(context.Background(), ctrlclient.ObjectKey{Name: name}, &csr)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("get CSR %s: %v", name, err)
+	}
+	block, _ := pem.Decode(csr.Spec.Request)
+	if block == nil {
+		t.Fatalf("CSR %s carries no PEM request", name)
+	}
+	request, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse request of CSR %s: %v", name, err)
+	}
+	public, err := x509.MarshalPKIXPublicKey(request.PublicKey)
+	if err != nil {
+		t.Fatalf("marshal public key of CSR %s: %v", name, err)
+	}
+	return public
+}
+
+// countRotationStarts drains the recorder and counts the RotationStarted
+// events, each of which marks a rotation that began with a new key.
+func countRotationStarts(recorder *record.FakeRecorder) int {
+	n := 0
+	for {
+		select {
+		case event := <-recorder.Events:
+			if strings.Contains(event, " RotationStarted ") {
+				n++
+			}
+		default:
+			return n
+		}
+	}
+}
+
+// secretNames lists every Secret in the operator namespace.
+func secretNames(t *testing.T, cli ctrlclient.Client) []string {
+	t.Helper()
+	var list corev1.SecretList
+	if err := cli.List(context.Background(), &list, ctrlclient.InNamespace(keyTestNamespace)); err != nil {
+		t.Fatalf("list secrets: %v", err)
+	}
+	names := make([]string, 0, len(list.Items))
+	for i := range list.Items {
+		names = append(names, list.Items[i].Name)
+	}
+	return names
+}
+
 // TestX509Provider_Ensure_MissingKubeconfigStartsReissue is the regression
 // guard for the lockout after a kubeconfig Secret is deleted out of band (or
 // by the near-expiry path). With status.expiryTime set and no Secret to read,
@@ -105,6 +255,12 @@ func missingKubeconfigUser(renewBefore *metav1.Duration, remaining time.Duration
 // truncated to zero and panicked on every pass, so the reissue never ran until
 // the old certificate was within four days of expiry. Each row is a status and
 // spec combination that reached that fallback.
+//
+// It also guards issue #146 on this path: the reissue must request a
+// certificate (the CSR exists and asks for a key this process holds) without
+// writing the private key to a Secret. Before the fix the key was parked in
+// <user>-issuance-temp, a name whose content anyone able to create Secrets in
+// the namespace could supply instead.
 func TestX509Provider_Ensure_MissingKubeconfigStartsReissue(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -118,33 +274,143 @@ func TestX509Provider_Ensure_MissingKubeconfigStartsReissue(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("KUBEUSER_NAMESPACE", "kubeuser")
-			scheme := runtime.NewScheme()
-			for _, add := range []func(*runtime.Scheme) error{authv1alpha1.AddToScheme, corev1.AddToScheme, certv1.AddToScheme} {
-				if err := add(scheme); err != nil {
-					t.Fatalf("scheme: %v", err)
-				}
-			}
-			cli := fake.NewClientBuilder().WithScheme(scheme).
-				WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kubeuser"}}).
-				Build()
-			provider := NewX509Provider(cli, record.NewFakeRecorder(100), "", "", nil)
+			creates := &createLog{}
+			cli := newKeyTestClient(t, creates)
+			recorder := record.NewFakeRecorder(100)
+			provider := NewX509Provider(cli, recorder, "", "", nil)
+			user := missingKubeconfigUser(tt.renewBefore, tt.remaining)
 
-			_, result, err := provider.Ensure(context.Background(), missingKubeconfigUser(tt.renewBefore, tt.remaining))
+			_, result, err := provider.Ensure(context.Background(), user)
 			if err != nil {
 				t.Fatalf("Ensure with a missing kubeconfig: %v", err)
 			}
 			if result == nil || !result.Requeue {
 				t.Errorf("Ensure result = %+v, want an immediate requeue of the started issuance", result)
 			}
-			pending := &corev1.Secret{}
-			if err := cli.Get(context.Background(), ctrlclient.ObjectKey{Name: "alice-issuance-temp", Namespace: "kubeuser"}, pending); err != nil {
-				t.Errorf("issuance did not start, no pending key: %v", err)
+			if csrPublicKey(t, cli, "alice-csr") == nil {
+				t.Error("issuance did not start: no CSR alice-csr")
 			}
-			if err := cli.Get(context.Background(), ctrlclient.ObjectKey{Name: "alice-rotation-temp", Namespace: "kubeuser"}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
-				t.Errorf("a rotation was started for a kubeconfig that does not exist, shadow get err = %v", err)
+			if len(creates.created) != 1 || creates.created[0] != "CSR/alice-csr" {
+				t.Errorf("objects created = %v, want only CSR/alice-csr: the private key must not be written to a Secret", creates.created)
+			}
+			if names := secretNames(t, cli); len(names) != 0 {
+				t.Errorf("secrets in the operator namespace = %v, want none before the certificate is issued", names)
+			}
+			if got := provider.issuanceKeys.Len(); got != 1 {
+				t.Errorf("issuance keys held in memory = %d, want 1 (the key of the CSR)", got)
+			}
+			if csrPublicKey(t, cli, renewalCSRName) != nil || countRotationStarts(recorder) != 0 ||
+				user.Status.Phase == authv1alpha1.PhaseRenewing {
+				t.Errorf("a rotation was started for a kubeconfig that does not exist, phase = %q", user.Status.Phase)
 			}
 		})
+	}
+}
+
+// ensureOK runs one Ensure pass and fails the test on an error.
+func ensureOK(t *testing.T, provider Provider, user *authv1alpha1.User, pass string) {
+	t.Helper()
+	if _, _, err := provider.Ensure(context.Background(), user); err != nil {
+		t.Fatalf("%s: Ensure: %v", pass, err)
+	}
+}
+
+// TestX509Provider_ClosedGateAbandonsRotation guards the end of a rotation
+// that nothing asks for any more (here: auto-renewal switched off after the
+// rotation started). A rotation only makes progress while a gate is open, so
+// without this the User would stay in Renewing with a key parked in memory.
+// The pass that finds both gates closed must put the phase back, report the
+// change so that it is persisted, and drop the key: when the gate opens again
+// the rotation starts over, with a fresh RotationStarted event.
+//
+// One provider is used for all passes, because the keys live in it.
+func TestX509Provider_ClosedGateAbandonsRotation(t *testing.T) {
+	user, kubeconfig := issuedUserWithKubeconfig(t, true)
+	creates := &createLog{}
+	cli := newKeyTestClient(t, creates, kubeconfig)
+	recorder := record.NewFakeRecorder(100)
+	provider := NewX509Provider(cli, recorder, "", "", nil)
+	setAutoRenew := func(on bool) { user.Spec.Auth.AutoRenew = &on }
+
+	// Pass 1: renewal is due, the rotation starts and only acquires its key.
+	ensureOK(t, provider, user, "pass 1")
+	if got := countRotationStarts(recorder); got != 1 {
+		t.Fatalf("pass 1: RotationStarted events = %d, want 1", got)
+	}
+	if user.Status.Phase != authv1alpha1.PhaseRenewing {
+		t.Fatalf("pass 1: Phase = %q, want Renewing", user.Status.Phase)
+	}
+
+	// Pass 2: no gate is open any more.
+	setAutoRenew(false)
+	statusChanged, _, err := provider.Ensure(context.Background(), user)
+	if err != nil {
+		t.Fatalf("pass 2: Ensure: %v", err)
+	}
+	if !statusChanged || user.Status.Phase == authv1alpha1.PhaseRenewing || user.Status.RotationStep != "" {
+		t.Fatalf("pass 2: statusChanged = %v, Phase = %q, RotationStep = %q, want a reported change out of Renewing with no rotation step",
+			statusChanged, user.Status.Phase, user.Status.RotationStep)
+	}
+	if got := csrPublicKey(t, cli, renewalCSRName); got != nil {
+		t.Fatalf("pass 2: a pass with closed gates created the rotation CSR")
+	}
+
+	// Pass 3: the gate opens again. The earlier key is gone, so this is a
+	// new rotation and not a continuation.
+	setAutoRenew(true)
+	ensureOK(t, provider, user, "pass 3")
+	if got := countRotationStarts(recorder); got != 1 {
+		t.Fatalf("pass 3: RotationStarted events = %d, want 1: the abandoned rotation must start over", got)
+	}
+	if got := creates.count("Secret/"); got != 0 {
+		t.Errorf("Secrets created = %v, want none: the rotation key stays in memory", creates.created)
+	}
+
+	// The credential in use is untouched until a flip.
+	var current corev1.Secret
+	if err := cli.Get(context.Background(), ctrlclient.ObjectKeyFromObject(kubeconfig), &current); err != nil {
+		t.Fatalf("get kubeconfig: %v", err)
+	}
+	if !bytes.Equal(current.Data["config"], kubeconfig.Data["config"]) {
+		t.Error("the kubeconfig changed although no certificate was issued")
+	}
+}
+
+// TestX509Provider_StaleRenewingAfterRestartIsCleared guards a User that a
+// previous process left in the Renewing phase although no rotation is due:
+// the rotation completed and its last status write was lost, or its trigger
+// went away while the controller was down. The new process holds no key and
+// no gate is open, so nothing would ever move the User out of Renewing. The
+// first pass must clear the stale state without touching the credential.
+func TestX509Provider_StaleRenewingAfterRestartIsCleared(t *testing.T) {
+	user, kubeconfig := issuedUserWithKubeconfig(t, false)
+	user.Status.Phase = authv1alpha1.PhaseRenewing
+	user.Status.RotationStep = authv1alpha1.RotationStepWaitingForApproval
+	creates := &createLog{}
+	cli := newKeyTestClient(t, creates, kubeconfig)
+	recorder := record.NewFakeRecorder(100)
+	provider := NewX509Provider(cli, recorder, "", "", nil) // a fresh process: no keys
+
+	statusChanged, result, err := provider.Ensure(context.Background(), user)
+	if err != nil || result != nil {
+		t.Fatalf("Ensure = (result %+v, err %v), want a finished pass", result, err)
+	}
+	if !statusChanged || user.Status.Phase != authv1alpha1.PhaseActive || user.Status.RotationStep != "" {
+		t.Errorf("statusChanged = %v, Phase = %q, RotationStep = %q, want a reported change to Active with no rotation step",
+			statusChanged, user.Status.Phase, user.Status.RotationStep)
+	}
+	if got := countRotationStarts(recorder); got != 0 {
+		t.Errorf("RotationStarted events = %d, want 0: no rotation is due", got)
+	}
+	if len(creates.created) != 0 {
+		t.Errorf("objects created = %v, want none", creates.created)
+	}
+	var current corev1.Secret
+	if err := cli.Get(context.Background(), ctrlclient.ObjectKeyFromObject(kubeconfig), &current); err != nil {
+		t.Fatalf("get kubeconfig: %v", err)
+	}
+	if !bytes.Equal(current.Data["config"], kubeconfig.Data["config"]) {
+		t.Error("clearing the stale rotation state changed the kubeconfig")
 	}
 }
 

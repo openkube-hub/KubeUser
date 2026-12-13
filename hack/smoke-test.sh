@@ -125,9 +125,14 @@ test_certificate_generation() {
     # Wait for the kubeconfig secret: it is the only home of the private key
     wait_for_condition "Kubeconfig secret to be created" "kubectl get secret jane-kubeconfig -n kubeuser >/dev/null 2>&1" 120
 
-    # The key of an in-flight issuance is parked in jane-issuance-temp and
-    # removed once the kubeconfig holds it
-    wait_for_condition "Transient issuance secret to be removed" "! kubectl get secret jane-issuance-temp -n kubeuser >/dev/null 2>&1" 30
+    # The key of an in-flight issuance or rotation lives in controller memory
+    # only. The names jane-issuance-temp and jane-rotation-temp are reserved
+    # and must never hold a secret (issue #146)
+    if kubectl get secret jane-issuance-temp jane-rotation-temp -n kubeuser --ignore-not-found -o name 2>/dev/null | grep -q .; then
+        log_error "A secret exists at a reserved key-secret name (jane-issuance-temp or jane-rotation-temp)"
+        return 1
+    fi
+    log_success "No transient private key secret, in-flight keys stay in controller memory"
 
     # No separate private key secret is written any more (issue #101)
     if kubectl get secret jane-key -n kubeuser >/dev/null 2>&1; then
@@ -285,10 +290,10 @@ test_cleanup() {
         log_warning "User kubeconfig secret still exists"
     fi
     
-    if ! kubectl get secret jane-issuance-temp jane-key -n kubeuser --ignore-not-found -o name 2>/dev/null | grep -q .; then
+    if ! kubectl get secret jane-issuance-temp jane-rotation-temp jane-key -n kubeuser --ignore-not-found -o name 2>/dev/null | grep -q .; then
         log_success "No transient or legacy private key secret left behind"
     else
-        log_warning "A private key secret (jane-issuance-temp or jane-key) still exists"
+        log_warning "A private key secret (jane-issuance-temp, jane-rotation-temp or jane-key) still exists"
     fi
     
     # Check RBAC bindings are cleaned up

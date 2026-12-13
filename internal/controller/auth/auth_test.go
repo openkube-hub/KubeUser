@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	authv1alpha1 "github.com/openkube-hub/KubeUser/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -408,4 +410,81 @@ func TestValidateAuthSpecWithCustomMinimum(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestManager_ForgetKeys guards the deletion path of issue #146: a private
+// key generated for a User must not stay in the memory of the controller after
+// the User is gone, and a User recreated under the same UID-independent names
+// must never be served a key of its predecessor. ForgetKeys has to reach both
+// stores. The outcome is observed from outside: after ForgetKeys the next pass
+// requests a certificate for a different key (issuance) or starts the rotation
+// over (rotation). One Manager is used per case, because the keys live in it.
+func TestManager_ForgetKeys(t *testing.T) {
+	t.Run("issuance key", func(t *testing.T) {
+		creates := &createLog{}
+		cli := newKeyTestClient(t, creates)
+		manager := NewManager(cli, record.NewFakeRecorder(100), "", "", nil)
+		user := missingKubeconfigUser(nil, 80*24*time.Hour)
+
+		ensureOK(t, manager.x509, user, "pass 1")
+		before := csrPublicKey(t, cli, "alice-csr")
+		if before == nil || manager.x509Keys.issuanceKeys.Len() != 1 {
+			t.Fatalf("pass 1: issuance did not start (CSR present = %v, keys held = %d)", before != nil, manager.x509Keys.issuanceKeys.Len())
+		}
+
+		manager.ForgetKeys("some-other-uid")
+		if got := manager.x509Keys.issuanceKeys.Len(); got != 1 {
+			t.Fatalf("ForgetKeys of another UID left %d issuance keys, want 1", got)
+		}
+
+		manager.ForgetKeys(user.UID)
+		if got := manager.x509Keys.issuanceKeys.Len(); got != 0 {
+			t.Fatalf("issuance keys held after ForgetKeys = %d, want 0", got)
+		}
+
+		ensureOK(t, manager.x509, user, "pass 2")
+		after := csrPublicKey(t, cli, "alice-csr")
+		if after == nil {
+			t.Fatal("pass 2: no CSR alice-csr after the key was forgotten")
+		}
+		if bytes.Equal(before, after) {
+			t.Error("the CSR still asks for the forgotten key: ForgetKeys did not clear the issuance store")
+		}
+		if got := creates.count("Secret/"); got != 0 {
+			t.Errorf("Secrets created = %v, want none", creates.created)
+		}
+	})
+
+	t.Run("rotation key", func(t *testing.T) {
+		user, kubeconfig := issuedUserWithKubeconfig(t, true)
+		creates := &createLog{}
+		cli := newKeyTestClient(t, creates, kubeconfig)
+		recorder := record.NewFakeRecorder(100)
+		manager := NewManager(cli, recorder, "", "", nil)
+
+		ensureOK(t, manager.x509, user, "pass 1")
+		if got := countRotationStarts(recorder); got != 1 {
+			t.Fatalf("pass 1: RotationStarted events = %d, want 1", got)
+		}
+
+		manager.ForgetKeys(user.UID)
+
+		// With the key gone this pass is a first pass again. Had the key
+		// survived, it would have created the rotation CSR for it instead.
+		ensureOK(t, manager.x509, user, "pass 2")
+		if got := countRotationStarts(recorder); got != 1 {
+			t.Errorf("pass 2: RotationStarted events = %d, want 1: ForgetKeys did not clear the rotation store", got)
+		}
+		if len(creates.created) != 0 {
+			t.Errorf("pass 2: objects created = %v, want none: a request was made for a key that should be gone", creates.created)
+		}
+	})
+
+	// handleDeletion calls ForgetKeys on whatever Manager the reconciler has;
+	// a reconciler built without one (as several tests do) must not panic.
+	t.Run("nil and zero Manager", func(t *testing.T) {
+		var missing *Manager
+		missing.ForgetKeys("any-uid")
+		(&Manager{}).ForgetKeys("any-uid")
+	})
 }

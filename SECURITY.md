@@ -75,7 +75,7 @@ The following are considered in scope for security reports:
 
 - Operator reconciliation logic that could lead to privilege escalation or data exposure.
 - Mutating or validating webhook bypasses.
-- Certificate rotation flaws (shadow secret pattern, CSR approval, atomic flip).
+- Certificate rotation flaws (in-memory key handling, CSR approval, atomic flip).
 - RBAC binding reconciliation errors that could grant unintended permissions.
 - Kubeconfig generation issues (e.g., CA bundle exposure, incorrect server URL).
 - Insecure defaults in the Helm chart.
