@@ -33,11 +33,24 @@ If you've deployed the controller to a cluster:
 make deploy
 
 # Port-forward the metrics service
+# kustomize (make deploy): svc/kubeuser-controller-manager-metrics-service
+# Helm (needs --set metrics.enabled=true): svc/<release>-metrics-service, e.g. svc/kubeuser-metrics-service
 kubectl port-forward -n kubeuser svc/kubeuser-controller-manager-metrics-service 8443:8443
+```
+
+The secure endpoint (the default) requires a bearer token for an identity that may `get` the `/metrics` non-resource URL. Both install methods ship the `kubeuser-metrics-reader` ClusterRole for this:
+
+```bash
+kubectl create serviceaccount metrics-viewer -n kubeuser
+kubectl create clusterrolebinding metrics-viewer \
+  --clusterrole=kubeuser-metrics-reader --serviceaccount=kubeuser:metrics-viewer
+TOKEN=$(kubectl create token metrics-viewer -n kubeuser)
 
 # In another terminal, access metrics
-curl -k https://localhost:8443/metrics
+curl -k -H "Authorization: Bearer $TOKEN" https://localhost:8443/metrics
 ```
+
+Without the token the request is rejected with `401 Unauthorized` (or `403 Forbidden` for an identity without the ClusterRole).
 
 ### Option 3: Prometheus Scraping (Production)
 
@@ -180,7 +193,7 @@ curl http://localhost:8080/metrics
 
 - Create some User resources to generate metrics
 - Check controller logs for errors
-- Verify metrics are registered: `curl -k https://localhost:8443/metrics | grep kubeuser`
+- Verify metrics are registered: `curl -k -H "Authorization: Bearer $TOKEN" https://localhost:8443/metrics | grep kubeuser` (see Option 2 for the token)
 
 ### Prometheus not scraping
 

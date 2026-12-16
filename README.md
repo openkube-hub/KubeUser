@@ -118,7 +118,7 @@ For production installs, see [Installation](#installation) below.
 
 #### 🚧 Planned
 
-- [ ] **Self-Service Kubeconfig Bootstrap & Sync** — `kubeuser init`/`kubeuser sync` CLI with email-delivered, single-use bootstrap tokens and mTLS-authenticated credential sync ([tracking epic](https://github.com/openkube-hub/KubeUser/issues/111))
+- [ ] **Self-Service Kubeconfig Bootstrap & Sync** — `kubeuser init`/`kubeuser sync` CLI with email-delivered, single-use bootstrap tokens; `sync` reads the user's own kubeconfig Secret through the API server (RBAC self-read) ([tracking epic](https://github.com/openkube-hub/KubeUser/issues/111))
 - [ ] **kubectl Plugin** — `kubectl kubeuser kubeconfig <name>` to replace the manual `kubectl get secret | base64 -d` flow
 - [ ] **Deletion Warning Event** — admission warning and Warning event on User delete clarifying that issued certs remain cryptographically valid until expiry (Kubernetes does not consult CRL/OCSP for client certs)
 

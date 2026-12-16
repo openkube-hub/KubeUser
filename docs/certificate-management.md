@@ -265,11 +265,12 @@ kubectl certificate approve username-csr
 # Check controller logs
 kubectl logs -n kubeuser deployment/kubeuser-controller-manager | grep -i cert
 
-# Verify RBAC permissions
-kubectl auth can-i create certificatesigningrequests --as=system:serviceaccount:kubeuser:kubeuser-controller-manager
+# Verify RBAC permissions (ServiceAccount: <release> with Helm, e.g. kubeuser;
+# kubeuser-controller-manager with kustomize)
+kubectl auth can-i create certificatesigningrequests --as=system:serviceaccount:kubeuser:kubeuser
 
 # Check CSR approval permissions
-kubectl auth can-i update certificatesigningrequests/approval --as=system:serviceaccount:kubeuser:kubeuser-controller-manager
+kubectl auth can-i update certificatesigningrequests/approval --as=system:serviceaccount:kubeuser:kubeuser
 ```
 
 #### 3. Private Key Issues

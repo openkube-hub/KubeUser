@@ -59,7 +59,7 @@ type AuthSpec struct {
 
 	// RenewBefore specifies when to renew before expiry
 	// Overrides the default 33% rule. Must be less than TTL.
-	// Examples: "5m", "30d", "720h"
+	// Examples: "5m", "168h", "720h" (Go duration; no "d" unit)
 	// +optional
 	RenewBefore *metav1.Duration `json:"renewBefore,omitempty"`
 }
