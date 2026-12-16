@@ -38,7 +38,7 @@ const (
 	inClusterCAPath = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 )
 
-func EnsureCertKubeconfig(ctx context.Context, r client.Client, keys *keystore.Store, user *authv1alpha1.User) (bool, bool, error) {
+func EnsureCertKubeconfig(ctx context.Context, r client.Client, keys *keystore.Store, user *authv1alpha1.User) (bool, bool, string, error) {
 	// Use default duration (3 months) and default signer
 	defaultDuration := 90 * 24 * time.Hour
 	defaultSigner := certv1.KubeAPIServerClientSignerName
@@ -46,9 +46,10 @@ func EnsureCertKubeconfig(ctx context.Context, r client.Client, keys *keystore.S
 }
 
 // EnsureCertKubeconfigWithDuration ensures certificate kubeconfig with custom duration and configurable signer.
-// Returns (statusChanged bool, requeueNeeded bool, error) where:
+// Returns (statusChanged bool, requeueNeeded bool, reissueReason string, error) where:
 // - statusChanged: true if user.Status.ExpiryTime or user.Status.NextRenewalAt were modified in memory
 // - requeueNeeded: true if the controller needs to requeue (CSR pending, approval needed, etc.)
+// - reissueReason: non-empty when this pass deleted the kubeconfig to reissue it; says why
 // - error: any execution error
 // This function does NOT perform any r.Status().Update() calls - it only modifies the user object in memory.
 // The caller (orchestrator) is responsible for persisting status changes to etcd.
@@ -56,9 +57,9 @@ func EnsureCertKubeconfig(ctx context.Context, r client.Client, keys *keystore.S
 // keys holds the private key of an issuance in progress and must be the same
 // Store on every pass. It is the only source of key material: nothing read
 // from the API server is ever used as a key.
-func EnsureCertKubeconfigWithDuration(ctx context.Context, r client.Client, keys *keystore.Store, user *authv1alpha1.User, duration time.Duration, signerName, clusterName string) (bool, bool, error) {
+func EnsureCertKubeconfigWithDuration(ctx context.Context, r client.Client, keys *keystore.Store, user *authv1alpha1.User, duration time.Duration, signerName, clusterName string) (bool, bool, string, error) {
 	if keys == nil {
-		return false, false, errors.New("certificate issuance needs a key store")
+		return false, false, "", errors.New("certificate issuance needs a key store")
 	}
 	// Default to standard Kubernetes signer if not specified
 	if signerName == "" {
@@ -74,19 +75,19 @@ func EnsureCertKubeconfigWithDuration(ctx context.Context, r client.Client, keys
 
 	// Stage 1: Verify namespace exists
 	if err := ensureNamespace(ctx, r, helpers.GetKubeUserNamespace()); err != nil {
-		return false, false, err
+		return false, false, "", err
 	}
 
 	// Stage 2: Handle certificate rotation if needed. The cleanup deletes the
 	// kubeconfig; end the pass there, because the cached read that follows
 	// could still return the Secret that was just deleted and mistake it for
 	// an issued credential.
-	rotated, err := handleCertificateRotation(ctx, r, keys, user, cfgSecretName, csrName, duration)
+	reissueReason, err := handleCertificateRotation(ctx, r, keys, user, cfgSecretName, csrName, duration)
 	if err != nil {
-		return false, false, err
+		return false, false, "", err
 	}
-	if rotated {
-		return false, true, nil
+	if reissueReason != "" {
+		return false, true, reissueReason, nil
 	}
 
 	// Stage 3: An existing kubeconfig is the issued credential and the only
@@ -97,11 +98,12 @@ func EnsureCertKubeconfigWithDuration(ctx context.Context, r client.Client, keys
 		keys.Forget(user.UID)
 	}
 	if err != nil || exists {
-		return false, requeue, err
+		return false, requeue, "", err
 	}
 
 	// Stage 4: Issue the credential.
-	return issueKubeconfig(ctx, r, keys, user, csrName, duration, signerName, clusterName)
+	statusChanged, requeue, err := issueKubeconfig(ctx, r, keys, user, csrName, duration, signerName, clusterName)
+	return statusChanged, requeue, "", err
 }
 
 // reconcileExistingKubeconfig handles the steady state. It reports whether the
@@ -195,33 +197,48 @@ func issueKubeconfig(ctx context.Context, r client.Client, keys *keystore.Store,
 
 // handleCertificateRotation checks whether the existing certificate is close
 // enough to expiry to be reissued and, if so, removes the kubeconfig and CSR so
-// that issuance starts over. It reports whether that cleanup ran.
+// that issuance starts over. It returns why the cleanup ran, or "" when it
+// did not.
+//
+// With auto-renewal on, the rotation manager renews the credential in place
+// at the time spec.auth.renewBefore sets, which can be later than the reissue
+// threshold. Only a certificate that has already expired is reissued here
+// then, so this path never deletes a working kubeconfig ahead of that
+// rotation.
 //
 // A reissue always rekeys. Once the decision to discard the credential is
 // made, any key still held in memory for the User is discarded as well,
 // before the cleanup and whether or not the cleanup completes. A key can
 // still be held at this point when the write of the kubeconfig went through
 // but was reported as failed.
-func handleCertificateRotation(ctx context.Context, r client.Client, keys *keystore.Store, user *authv1alpha1.User, cfgSecretName, csrName string, duration time.Duration) (bool, error) {
+func handleCertificateRotation(ctx context.Context, r client.Client, keys *keystore.Store, user *authv1alpha1.User, cfgSecretName, csrName string, duration time.Duration) (string, error) {
 	rotationThreshold := getRotationThreshold(duration)
-	needsRotation, err := checkCertificateRotation(ctx, r, cfgSecretName, rotationThreshold)
+	if helpers.GetAutoRenew(user) {
+		rotationThreshold = 0
+	}
+	needsRotation, certExpiry, err := checkCertificateRotation(ctx, r, cfgSecretName, rotationThreshold)
 	if err != nil {
-		return false, fmt.Errorf("failed to check certificate rotation: %w", err)
+		return "", fmt.Errorf("failed to check certificate rotation: %w", err)
 	}
 
 	if !needsRotation {
-		return false, nil
+		return "", nil
+	}
+
+	reason := fmt.Sprintf("certificate expires at %s, within the reissue threshold of %s", certExpiry.UTC().Format(time.RFC3339), rotationThreshold)
+	if !certExpiry.After(time.Now()) {
+		reason = fmt.Sprintf("certificate expired at %s", certExpiry.UTC().Format(time.RFC3339))
 	}
 
 	keys.Forget(user.UID)
 
 	logger := logf.FromContext(ctx)
-	logger.Info("Certificate needs rotation, cleaning up existing resources", "user", user.Name)
+	logger.Info("Certificate needs rotation, cleaning up existing resources", "user", user.Name, "reason", reason)
 	if err := cleanupCertificateResources(ctx, r, cfgSecretName, csrName); err != nil {
-		return false, fmt.Errorf("failed to cleanup certificate resources: %w", err)
+		return "", fmt.Errorf("failed to cleanup certificate resources: %w", err)
 	}
 
-	return true, nil
+	return reason, nil
 }
 
 // syncKubeconfigNamespace rewrites the current context's namespace in an
@@ -707,38 +724,39 @@ func tryRawDER(certData []byte) (time.Time, error) {
 	return cert.NotAfter, nil
 }
 
-// checkCertificateRotation checks if a certificate needs rotation based on expiry
-func checkCertificateRotation(ctx context.Context, r client.Client, cfgSecretName string, rotationThreshold time.Duration) (bool, error) {
+// checkCertificateRotation checks if a certificate needs rotation based on
+// expiry, and returns the certificate's expiry when it does
+func checkCertificateRotation(ctx context.Context, r client.Client, cfgSecretName string, rotationThreshold time.Duration) (bool, time.Time, error) {
 	userNamespace := helpers.GetKubeUserNamespace()
 	var existingCfg corev1.Secret
 	if err := r.Get(ctx, types.NamespacedName{Name: cfgSecretName, Namespace: userNamespace}, &existingCfg); err != nil {
 		if apierrors.IsNotFound(err) {
-			return false, nil // No existing certificate, no rotation needed
+			return false, time.Time{}, nil // No existing certificate, no rotation needed
 		}
-		return false, err
+		return false, time.Time{}, err
 	}
 
 	// Extract certificate from kubeconfig
 	kubeconfigData := existingCfg.Data["config"]
 	if kubeconfigData == nil {
-		return false, nil // No kubeconfig data, needs recreation
+		return false, time.Time{}, nil // No kubeconfig data, needs recreation
 	}
 
 	// Parse kubeconfig to extract client certificate
 	certData, err := extractClientCertFromKubeconfig(kubeconfigData)
 	if err != nil {
-		return false, fmt.Errorf("failed to extract certificate from kubeconfig: %w", err)
+		return false, time.Time{}, fmt.Errorf("failed to extract certificate from kubeconfig: %w", err)
 	}
 
 	// Check certificate expiry
 	certExpiry, err := extractCertificateExpiryWithFormatDetection(certData)
 	if err != nil {
-		return false, fmt.Errorf("failed to extract certificate expiry: %w", err)
+		return false, time.Time{}, fmt.Errorf("failed to extract certificate expiry: %w", err)
 	}
 
 	// Check if certificate is expiring soon
 	timeUntilExpiry := time.Until(certExpiry)
-	return timeUntilExpiry < rotationThreshold, nil
+	return timeUntilExpiry < rotationThreshold, certExpiry, nil
 }
 
 // extractClientCertFromKubeconfig extracts client certificate data from kubeconfig YAML

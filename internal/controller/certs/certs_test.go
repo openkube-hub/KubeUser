@@ -371,8 +371,18 @@ func issuedKubeconfig(t *testing.T, notAfter time.Time) (*corev1.Secret, []byte)
 	return kubeconfigSecretFor(t, signClientCert(t, &key.PublicKey, notAfter), keyPEM), keyPEM
 }
 
+// manualRenewAlice is alice with auto-renewal off: the User the near-expiry
+// reissue is for. With auto-renewal on, the rotation manager renews instead.
+func manualRenewAlice() *authv1alpha1.User {
+	user := aliceUser()
+	autoRenew := false
+	user.Spec.Auth = &authv1alpha1.AuthSpec{AutoRenew: &autoRenew}
+	return user
+}
+
 func ensureCert(cli client.Client, keys *keystore.Store, user *authv1alpha1.User) (bool, bool, error) {
-	return EnsureCertKubeconfigWithDuration(context.Background(), cli, keys, user, testCertDuration, "", "")
+	statusChanged, requeue, _, err := EnsureCertKubeconfigWithDuration(context.Background(), cli, keys, user, testCertDuration, "", "")
+	return statusChanged, requeue, err
 }
 
 // getCSR returns alice-csr, or nil when it does not exist.
@@ -1108,7 +1118,7 @@ func TestNearExpiryReissue_RightAfterIssuanceUsesNewKey(t *testing.T) {
 			if failCSRDelete {
 				rec.failDelete = map[string]bool{"alice-csr": true}
 			}
-			_, requeue, err := ensureCert(cli, keys, aliceUser())
+			_, requeue, err := ensureCert(cli, keys, manualRenewAlice())
 			if failCSRDelete != (err != nil) || failCSRDelete == requeue {
 				t.Fatalf("near-expiry pass = (requeue %v, err %v) with failing CSR delete = %v", requeue, err, failCSRDelete)
 			}
@@ -1165,7 +1175,7 @@ func TestNearExpiryReissue_AfterAmbiguousWriteUsesNewKey(t *testing.T) {
 			if failCSRDelete {
 				rec.failDelete = map[string]bool{"alice-csr": true}
 			}
-			if _, _, err := ensureCert(cli, keys, aliceUser()); failCSRDelete != (err != nil) {
+			if _, _, err := ensureCert(cli, keys, manualRenewAlice()); failCSRDelete != (err != nil) {
 				t.Fatalf("near-expiry pass err = %v with failing CSR delete = %v", err, failCSRDelete)
 			}
 			if getSecret(t, cli, "alice-kubeconfig") != nil {
@@ -1345,7 +1355,7 @@ func TestEnsureCertKubeconfig_NearExpiryRotationEndsPass(t *testing.T) {
 	cli := newRecordingClient(t, rec, cfgSecret, oldCSR)
 	keys := keystore.New()
 
-	statusChanged, requeue, err := ensureCert(cli, keys, aliceUser())
+	statusChanged, requeue, err := ensureCert(cli, keys, manualRenewAlice())
 	if err != nil || statusChanged || !requeue {
 		t.Fatalf("rotation pass = (%v, %v, %v), want (false, true, nil)", statusChanged, requeue, err)
 	}
@@ -1377,7 +1387,7 @@ func TestNearExpiry_PlantedPendingKeyIsNeverUsed(t *testing.T) {
 		plantedKeySecret("alice-issuance-temp", plantedPEM),
 		&certv1.CertificateSigningRequest{ObjectMeta: metav1.ObjectMeta{Name: "alice-csr"}})
 	keys := keystore.New()
-	user := aliceUser()
+	user := manualRenewAlice()
 
 	statusChanged, requeue, err := ensureCert(cli, keys, user)
 	if err != nil || statusChanged || !requeue {
@@ -1514,8 +1524,8 @@ func TestEnsureCertKubeconfig_NilStoreIsAnError(t *testing.T) {
 	rec := &callRecorder{}
 	cli := newRecordingClient(t, rec)
 
-	statusChanged, requeue, err := EnsureCertKubeconfig(context.Background(), cli, nil, aliceUser())
-	if err == nil || statusChanged || requeue {
+	statusChanged, requeue, reason, err := EnsureCertKubeconfig(context.Background(), cli, nil, aliceUser())
+	if err == nil || statusChanged || requeue || reason != "" {
 		t.Errorf("EnsureCertKubeconfig with a nil store = (%v, %v, %v), want (false, false, error)", statusChanged, requeue, err)
 	}
 	statusChanged, requeue, err = ensureCert(cli, nil, aliceUser())

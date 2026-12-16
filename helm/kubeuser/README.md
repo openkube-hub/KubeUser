@@ -134,7 +134,7 @@ The following table lists the configurable parameters and their default values:
 | `env.KUBERNETES_API_SERVER` | API server endpoint written into generated kubeconfigs; override with your reachable URL | `https://127.0.0.1:6443` |
 | `env.CLUSTER_DOMAIN` | Kubernetes cluster domain | `cluster.local` |
 | `env.KUBEUSER_MIN_DURATION` | Minimum certificate duration (optional) | `10m` |
-| `env.KUBEUSER_ROTATION_THRESHOLD` | Certificate rotation threshold (optional) | `25% of TTL` |
+| `env.KUBEUSER_ROTATION_THRESHOLD` | Remaining lifetime at which the kubeconfig of an `autoRenew: false` User is deleted and reissued (optional). `autoRenew: true` Users are renewed in place by the rotation manager at `renewBefore` | `25% of TTL` |
 | `clusterName` | Cluster and context name written into generated kubeconfigs | `cluster` |
 | `commonLabels.environment` | Common environment label | `test` |
 
