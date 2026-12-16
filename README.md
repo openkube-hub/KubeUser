@@ -341,7 +341,7 @@ Full matrix, the preflight script, EKS alternatives and custom-signer setup:
 | Limit | Value | Notes |
 |-------|-------|-------|
 | Minimum TTL | 24h | Enforced by validating webhook — prevents thundering herd loops |
-| Maximum TTL | Bounded by the cluster signing duration (Kubernetes default: `8760h` / 1 year) | Configure `--cluster-signing-duration` on `kube-controller-manager` to allow longer |
+| Maximum TTL | `8760h` (1 year), enforced by the validating webhook | The signer may issue less (`kube-controller-manager --cluster-signing-duration`); KubeUser then keeps the shorter certificate and emits a `CertificateTTLCapped` warning. See [Signing Duration Caps](docs/cluster-compatibility.md#signing-duration-caps) |
 | Default TTL | 2160h (90 days) | Applied by mutating webhook; configurable via `authDefaults.ttl` |
 
 ### Environment Variables

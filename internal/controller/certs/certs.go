@@ -164,7 +164,7 @@ func issueKubeconfig(ctx context.Context, r client.Client, keys *keystore.Store,
 	}
 
 	// Ensure signed certificate (handles CSR lifecycle)
-	signedCert, requeue, err := ensureSignedCertificate(ctx, r, user, csrName, keyPEM, duration, signerName)
+	signedCert, requestedTTL, requeue, err := ensureSignedCertificate(ctx, r, user, csrName, keyPEM, duration, signerName)
 	if err != nil {
 		return false, false, fmt.Errorf("failed to ensure signed certificate: %w", err)
 	}
@@ -180,7 +180,7 @@ func issueKubeconfig(ctx context.Context, r client.Client, keys *keystore.Store,
 
 	// Persist kubeconfig secret. On failure the key stays in the store, so
 	// the retry writes the same key with the same certificate.
-	if err := persistKubeconfig(ctx, r, user, signedCert, keyPEM, clusterName); err != nil {
+	if err := persistKubeconfig(ctx, r, user, signedCert, keyPEM, clusterName, requestedTTL); err != nil {
 		return false, false, fmt.Errorf("failed to persist kubeconfig: %w", err)
 	}
 
@@ -285,48 +285,49 @@ func ensureNamespace(ctx context.Context, r client.Client, namespace string) err
 // - Create CSR if missing
 // - Auto-approve CSR if not approved
 // - Wait for signed certificate
-// Returns (signedCert []byte, requeue bool, error)
-func ensureSignedCertificate(ctx context.Context, r client.Client, user *authv1alpha1.User, csrName string, keyPEM []byte, duration time.Duration, signerName string) ([]byte, bool, error) {
+// Returns (signedCert []byte, requestedTTL time.Duration, requeue bool, error),
+// where requestedTTL is the lifetime the CSR asked its signer for.
+func ensureSignedCertificate(ctx context.Context, r client.Client, user *authv1alpha1.User, csrName string, keyPEM []byte, duration time.Duration, signerName string) ([]byte, time.Duration, bool, error) {
 	username := user.Name
 
 	// Generate CSR from private key
 	csrPEM, err := csrFromKey(username, keyPEM)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to generate CSR from key: %w", err)
+		return nil, 0, false, fmt.Errorf("failed to generate CSR from key: %w", err)
 	}
 
 	// Get or create CSR
 	csr, err := getOrCreateCSR(ctx, r, csrName, username, csrPEM, keyPEM, duration, signerName)
 	if err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 	if csr == nil {
 		// CSR was just created, requeue
-		return nil, true, nil
+		return nil, 0, true, nil
 	}
 
 	// Approve CSR if needed
 	if needsApproval(csr) {
 		if err := approveCSR(ctx, r, csr, csrName, username, keyPEM, signerName); err != nil {
-			return nil, false, err
+			return nil, 0, false, err
 		}
-		return nil, true, nil
+		return nil, 0, true, nil
 	}
 
 	// Wait for certificate if not ready
 	if len(csr.Status.Certificate) == 0 {
 		logger := logf.FromContext(ctx)
 		logger.Info("Waiting for certificate to be issued", "csr", csrName)
-		return nil, true, nil
+		return nil, 0, true, nil
 	}
 
 	if err := helpers.DiscardCSRUnlessCertificateMatchesKey(ctx, r, csr, keyPEM); err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 
 	logger := logf.FromContext(ctx)
 	logger.Info("Certificate issued successfully", "csr", csrName, "certLength", len(csr.Status.Certificate))
-	return csr.Status.Certificate, false, nil
+	return csr.Status.Certificate, helpers.RequestedTTL(csr), false, nil
 }
 
 // getOrCreateCSR retrieves an existing CSR or creates a new one.
@@ -537,7 +538,7 @@ func calculateCertificateMetadata(ctx context.Context, user *authv1alpha1.User, 
 }
 
 // persistKubeconfig gathers CA data, API URL, and builds/saves the final kubeconfig secret
-func persistKubeconfig(ctx context.Context, r client.Client, user *authv1alpha1.User, certPEM, keyPEM []byte, clusterName string) error {
+func persistKubeconfig(ctx context.Context, r client.Client, user *authv1alpha1.User, certPEM, keyPEM []byte, clusterName string, requestedTTL time.Duration) error {
 	logger := logf.FromContext(ctx)
 	username := user.Name
 	userNamespace := helpers.GetKubeUserNamespace()
@@ -570,6 +571,7 @@ func persistKubeconfig(ctx context.Context, r client.Client, user *authv1alpha1.
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{"config": kcfg},
 	}
+	helpers.SetRequestedTTL(cfgSecret, requestedTTL)
 
 	if err := helpers.CreateOrUpdate(ctx, r, cfgSecret); err != nil {
 		return fmt.Errorf("failed to create/update kubeconfig secret: %w", err)
@@ -853,9 +855,10 @@ func ExtractCertificateExpiryWithFormatDetection(certData []byte) (time.Time, er
 	return extractCertificateExpiryWithFormatDetection(certData)
 }
 
-// ExtractCertificateTTL extracts the actual TTL and issued time from the user's certificate
+// ExtractCertificateTTL extracts the actual TTL and issued time from the user's certificate,
+// and the TTL that certificate was requested with (0 when not recorded)
 // by reading the kubeconfig secret and parsing the certificate
-func ExtractCertificateTTL(ctx context.Context, r client.Client, username string) (time.Duration, time.Time, error) {
+func ExtractCertificateTTL(ctx context.Context, r client.Client, username string) (time.Duration, time.Time, time.Duration, error) {
 	logger := logf.FromContext(ctx)
 	userNamespace := helpers.GetKubeUserNamespace()
 	cfgSecretName := fmt.Sprintf("%s-kubeconfig", username)
@@ -864,24 +867,24 @@ func ExtractCertificateTTL(ctx context.Context, r client.Client, username string
 	var kubeconfigSecret corev1.Secret
 	err := r.Get(ctx, types.NamespacedName{Name: cfgSecretName, Namespace: userNamespace}, &kubeconfigSecret)
 	if err != nil {
-		return 0, time.Time{}, fmt.Errorf("failed to get kubeconfig secret: %w", err)
+		return 0, time.Time{}, 0, fmt.Errorf("failed to get kubeconfig secret: %w", err)
 	}
 
 	// Extract certificate from kubeconfig
 	kubeconfigData := kubeconfigSecret.Data["config"]
 	if kubeconfigData == nil {
-		return 0, time.Time{}, fmt.Errorf("kubeconfig data not found in secret")
+		return 0, time.Time{}, 0, fmt.Errorf("kubeconfig data not found in secret")
 	}
 
 	certData, err := extractClientCertFromKubeconfig(kubeconfigData)
 	if err != nil {
-		return 0, time.Time{}, fmt.Errorf("failed to extract certificate from kubeconfig: %w", err)
+		return 0, time.Time{}, 0, fmt.Errorf("failed to extract certificate from kubeconfig: %w", err)
 	}
 
 	// Parse the certificate to get NotBefore and NotAfter
 	cert, err := parseCertificateFromData(certData)
 	if err != nil {
-		return 0, time.Time{}, fmt.Errorf("failed to parse certificate: %w", err)
+		return 0, time.Time{}, 0, fmt.Errorf("failed to parse certificate: %w", err)
 	}
 
 	// Calculate actual TTL
@@ -894,7 +897,7 @@ func ExtractCertificateTTL(ctx context.Context, r client.Client, username string
 		"expiresAt", cert.NotAfter.Format(time.RFC3339),
 		"actualTTL", actualTTL)
 
-	return actualTTL, issuedAt, nil
+	return actualTTL, issuedAt, helpers.GetRequestedTTL(&kubeconfigSecret), nil
 }
 
 // parseCertificateFromData parses a certificate from various formats (base64, PEM, DER)

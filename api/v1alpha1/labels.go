@@ -37,6 +37,14 @@ const (
 // objects created by older releases may still carry them.
 const CSRNameAnnotation = GroupName + "/csr-name"
 
+// RequestedTTLAnnotation is set on <user>-kubeconfig to the certificate
+// lifetime the controller asked the signer for (the CSR's
+// spec.expirationSeconds), as a Go duration. A signer may issue a shorter
+// certificate than requested; this records what the certificate in the
+// Secret was requested with, so a capped certificate is not mistaken for one
+// issued for an older spec.auth.ttl.
+const RequestedTTLAnnotation = GroupName + "/requested-ttl"
+
 // UserFinalizer holds User deletion until controller cleanup completes.
 // Stored on User.Finalizers; removed only after CleanupUserResources
 // successfully purges every managed resource.

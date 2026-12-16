@@ -333,7 +333,7 @@ KubeUser 通过 Kubernetes CSR API 签发客户端证书,因此集群必须提�
 | 限制项 | 值 | 说明 |
 |-------|-------|-------|
 | 最小 TTL | 24h | 由 Validating Webhook 强制,防止雪崩式续期 |
-| 最大 TTL | 受集群签名有效期限制(Kubernetes 默认 `8760h` / 1 年) | 通过在 `kube-controller-manager` 上配置 `--cluster-signing-duration` 可延长 |
+| 最大 TTL | `8760h`(1 年),由校验 Webhook 强制 | 签名者可能签发更短的证书(`kube-controller-manager --cluster-signing-duration`);KubeUser 会保留该证书并发出 `CertificateTTLCapped` 警告。参见 [Signing Duration Caps](docs/cluster-compatibility.md#signing-duration-caps) |
 | 默认 TTL | 2160h(90 天) | 由 Mutating Webhook 应用;可通过 `authDefaults.ttl` 修改 |
 
 ### 环境变量

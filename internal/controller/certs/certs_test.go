@@ -267,7 +267,7 @@ func TestPersistKubeconfig_UsesDefaultNamespace(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "alice"},
 				Spec:       authv1alpha1.UserSpec{DefaultNamespace: tt.defaultNamespace},
 			}
-			if err := persistKubeconfig(context.Background(), cli, user, certPEM, keyPEM, "cluster"); err != nil {
+			if err := persistKubeconfig(context.Background(), cli, user, certPEM, keyPEM, "cluster", 0); err != nil {
 				t.Fatalf("persistKubeconfig: %v", err)
 			}
 			got := &corev1.Secret{}

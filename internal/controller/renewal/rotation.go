@@ -217,7 +217,7 @@ func (rm *RotationManager) continueRotation(ctx context.Context, user *authv1alp
 	}
 
 	// Step 4: Perform atomic secret update
-	err = rm.atomicSecretUpdate(ctx, user, keyPEM, signedCert)
+	err = rm.atomicSecretUpdate(ctx, user, keyPEM, signedCert, helpers.RequestedTTL(csr))
 	if err != nil {
 		rm.eventRecorder.Event(user, "Warning", "AtomicFlipFailed", fmt.Sprintf("Atomic secret update failed: %v", err))
 		rm.recordUniqueAttempt(user, authv1alpha1.RenewalAttempt{
@@ -247,7 +247,7 @@ func (rm *RotationManager) continueRotation(ctx context.Context, user *authv1alp
 	rm.cleanupRotationResources(ctx, csrName)
 
 	// Update user status after successful rotation
-	statusUpdated, err := rm.updateUserStatusAfterRotation(user, signedCert, certDuration)
+	statusUpdated, err := rm.updateUserStatusAfterRotation(user, signedCert)
 	if err != nil {
 		logger.Error(err, "Failed to update user status after rotation")
 		return true, nil, err // Status was changed during rotation, but final update failed
@@ -523,7 +523,7 @@ func (rm *RotationManager) createCSRFromKey(username string, keyPEM []byte) ([]b
 // intermediate state to roll back. On failure the previous kubeconfig is
 // untouched and the in-memory key and the CSR still exist, so the next pass
 // replays the flip with the same key and certificate.
-func (rm *RotationManager) atomicSecretUpdate(ctx context.Context, user *authv1alpha1.User, newKeyPEM, signedCert []byte) error {
+func (rm *RotationManager) atomicSecretUpdate(ctx context.Context, user *authv1alpha1.User, newKeyPEM, signedCert []byte, requestedTTL time.Duration) error {
 	// Bound the flip (CA lookup + one CreateOrUpdate). These are simple etcd
 	// reads and writes that should never need more than 30s.
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -551,6 +551,7 @@ func (rm *RotationManager) atomicSecretUpdate(ctx context.Context, user *authv1a
 			"config": newKubeconfig,
 		},
 	}
+	helpers.SetRequestedTTL(cfgSecret, requestedTTL)
 	if err := helpers.CreateOrUpdate(ctx, rm.client, cfgSecret); err != nil {
 		return fmt.Errorf("failed to update kubeconfig secret: %w", err)
 	}
@@ -562,13 +563,19 @@ func (rm *RotationManager) atomicSecretUpdate(ctx context.Context, user *authv1a
 // updateUserStatusAfterRotation updates user status fields in memory with new certificate information.
 // Returns (bool, error) where bool indicates if any status fields were changed.
 // This is a pure in-memory mutator that performs no API writes.
-func (rm *RotationManager) updateUserStatusAfterRotation(user *authv1alpha1.User, signedCert []byte, certDuration time.Duration) (bool, error) {
+func (rm *RotationManager) updateUserStatusAfterRotation(user *authv1alpha1.User, signedCert []byte) (bool, error) {
 	// Defensive check: Auth must be non-nil
 	if user.Spec.Auth == nil {
 		return false, fmt.Errorf("authentication section is mandatory")
 	}
 
 	certExpiry, err := rm.extractCertificateExpiry(signedCert)
+	if err != nil {
+		return false, err
+	}
+	// Renewal timing follows the certificate that was issued, not the TTL
+	// that was requested: a signer may cap the lifetime below spec.auth.ttl.
+	certDuration, err := certificateLifetime(signedCert)
 	if err != nil {
 		return false, err
 	}
@@ -691,6 +698,19 @@ func (rm *RotationManager) buildKubeconfig(apiServer string, caData, signedCert,
 func (rm *RotationManager) extractCertificateExpiry(certData []byte) (time.Time, error) {
 	// Use the existing implementation from certs package
 	return certs.ExtractCertificateExpiryWithFormatDetection(certData)
+}
+
+// certificateLifetime returns NotAfter - NotBefore of a PEM certificate.
+func certificateLifetime(certPEM []byte) (time.Duration, error) {
+	block, _ := pem.Decode(certPEM)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return 0, errors.New("issued certificate is not PEM-encoded")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return 0, fmt.Errorf("failed to parse issued certificate: %w", err)
+	}
+	return cert.NotAfter.Sub(cert.NotBefore), nil
 }
 
 // validateCSRForApproval validates a CSR before auto-approval for security.

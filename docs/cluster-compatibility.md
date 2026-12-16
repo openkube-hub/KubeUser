@@ -216,6 +216,40 @@ your cluster and version.
 
 ---
 
+## Signing Duration Caps
+
+The signer, not KubeUser, decides how long a certificate is valid. KubeUser
+asks for `spec.auth.ttl` (default `2160h`) through the CSR's
+`spec.expirationSeconds`, and the signer may issue less. The default
+`kubernetes.io/kube-apiserver-client` signer caps every certificate at
+`kube-controller-manager --cluster-signing-duration` (default `8760h`), and
+custom signers may have their own limit.
+
+When a certificate comes back shorter than requested, KubeUser keeps it:
+
+- The kubeconfig Secret records the TTL its certificate was requested with in
+  the `auth.openkube.io/requested-ttl` annotation. A certificate requested
+  with the current `spec.auth.ttl` is not rotated again, however long the
+  signer made it. Changing `spec.auth.ttl` still rotates.
+- Each reconcile of such a User emits a `Warning CertificateTTLCapped` event
+  naming the issued and requested lifetimes.
+- Renewal is scheduled from the lifetime that was issued (33% remaining, or
+  `spec.auth.renewBefore`), so a 720h certificate renews about 238h before
+  it expires.
+
+To clear the warning, set `spec.auth.ttl` (or the Helm `authDefaults.ttl`
+default) at or below the signer's maximum. To find the maximum on a
+kubeadm-style control plane:
+
+```bash
+kubectl -n kube-system get pod -l component=kube-controller-manager \
+  -o jsonpath='{.items[0].spec.containers[0].command}' | tr ',' '\n' | grep signing-duration
+```
+
+No output means the default (`8760h`).
+
+---
+
 ## Custom Signers
 
 If your cluster runs a non-default signer whose CA is in the API server's

@@ -241,7 +241,7 @@ func (p *X509Provider) checkIfTTLChanged(ctx context.Context, user *authv1alpha1
 	}
 
 	// Extract the actual certificate to determine its real issued time and TTL
-	actualTTL, issuedAt, err := certs.ExtractCertificateTTL(ctx, p.client, user.Name)
+	actualTTL, issuedAt, requestedTTL, err := certs.ExtractCertificateTTL(ctx, p.client, user.Name)
 	if apierrors.IsNotFound(err) {
 		// No kubeconfig, so there is no certificate whose TTL could have
 		// changed. Issuance recreates the credential with the desired TTL.
@@ -276,6 +276,26 @@ func (p *X509Provider) checkIfTTLChanged(ctx context.Context, user *authv1alpha1
 
 	needsRotation := difference > tolerance
 
+	// The signer decides the lifetime and may cap it below what was asked
+	// for (kube-controller-manager --cluster-signing-duration). A certificate
+	// requested with the TTL the spec asks for now is converged, whatever it
+	// was issued for: requesting it again gets the same capped certificate.
+	if needsRotation && requestedTTL > 0 {
+		requestDifference := requestedTTL - desiredDuration
+		if requestDifference < 0 {
+			requestDifference = -requestDifference
+		}
+		if requestDifference <= tolerance {
+			needsRotation = false
+			logger.Info("Signer issued a shorter certificate than requested, not rotating",
+				"requestedTTL", requestedTTL, "actualTTL", actualTTL)
+			if p.eventRecorder != nil {
+				p.eventRecorder.Event(user, "Warning", "CertificateTTLCapped",
+					fmt.Sprintf("The signer issued a certificate valid for %s although spec.auth.ttl %s was requested; it is kept and renewed on its own lifetime. Set spec.auth.ttl at or below the signer's maximum (kube-controller-manager --cluster-signing-duration) to clear this", actualTTL, requestedTTL))
+			}
+		}
+	}
+
 	logger.Info("TTL change check - production reissue decision",
 		"desiredTTL", desiredDuration,
 		"desiredTTLSeconds", desiredDuration.Seconds(),
@@ -285,6 +305,7 @@ func (p *X509Provider) checkIfTTLChanged(ctx context.Context, user *authv1alpha1
 		"differenceSeconds", difference.Seconds(),
 		"tolerance", tolerance,
 		"toleranceSeconds", tolerance.Seconds(),
+		"requestedTTL", requestedTTL,
 		"needsRotation", needsRotation)
 
 	return needsRotation, nil

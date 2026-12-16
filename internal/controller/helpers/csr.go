@@ -13,8 +13,11 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"time"
 
+	authv1alpha1 "github.com/openkube-hub/KubeUser/api/v1alpha1"
 	certv1 "k8s.io/api/certificates/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -139,4 +142,35 @@ func parseRSAPrivateKeyPEM(keyPEM []byte) (*rsa.PrivateKey, error) {
 		return nil, fmt.Errorf("parse private key: %w", err)
 	}
 	return key, nil
+}
+
+// RequestedTTL returns the certificate lifetime csr asked its signer for
+// (spec.expirationSeconds), or 0 when it did not ask for one.
+func RequestedTTL(csr *certv1.CertificateSigningRequest) time.Duration {
+	if csr == nil || csr.Spec.ExpirationSeconds == nil {
+		return 0
+	}
+	return time.Duration(*csr.Spec.ExpirationSeconds) * time.Second
+}
+
+// SetRequestedTTL records on a kubeconfig Secret the lifetime its
+// certificate was requested with. A zero ttl records nothing.
+func SetRequestedTTL(secret *corev1.Secret, ttl time.Duration) {
+	if ttl <= 0 {
+		return
+	}
+	if secret.Annotations == nil {
+		secret.Annotations = map[string]string{}
+	}
+	secret.Annotations[authv1alpha1.RequestedTTLAnnotation] = ttl.String()
+}
+
+// GetRequestedTTL returns the lifetime recorded by SetRequestedTTL, or 0 when
+// the Secret carries none (written by an older release) or it does not parse.
+func GetRequestedTTL(secret *corev1.Secret) time.Duration {
+	ttl, err := time.ParseDuration(secret.Annotations[authv1alpha1.RequestedTTLAnnotation])
+	if err != nil || ttl <= 0 {
+		return 0
+	}
+	return ttl
 }

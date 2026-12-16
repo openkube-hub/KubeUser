@@ -134,6 +134,19 @@ for those releases are on the
   approved. See #146.
 
 ### Fixed
+- **A signer that caps certificate lifetimes no longer causes an endless
+  rotation loop.** When the signer issued a certificate shorter than
+  `spec.auth.ttl` (for example `kube-controller-manager
+  --cluster-signing-duration=720h` with the default `2160h`), the TTL-change
+  check saw a different TTL after every rotation and rewrote the kubeconfig
+  about once a second. The kubeconfig Secret now records the TTL its
+  certificate was requested with (`auth.openkube.io/requested-ttl`); a
+  certificate requested with the current TTL is kept, and a
+  `Warning CertificateTTLCapped` event reports the cap. After a rotation,
+  renewal is scheduled from the issued lifetime instead of `spec.auth.ttl`,
+  which otherwise rotated a capped certificate every few hours. A kubeconfig
+  written by an older release is rotated once to record the annotation. See
+  #151.
 - **A short `renewBefore` no longer deletes the kubeconfig at 75% of its
   life.** The near-expiry reissue deletes `<user>-kubeconfig` and issues a new
   credential once a quarter of the TTL is left. It ran for every User, so an

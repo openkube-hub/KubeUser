@@ -16,6 +16,7 @@ import (
 
 	authv1alpha1 "github.com/openkube-hub/KubeUser/api/v1alpha1"
 	"github.com/openkube-hub/KubeUser/internal/controller/auth"
+	"github.com/openkube-hub/KubeUser/internal/controller/certs"
 	"github.com/openkube-hub/KubeUser/internal/controller/cleanup"
 	"github.com/openkube-hub/KubeUser/internal/controller/helpers"
 	"github.com/openkube-hub/KubeUser/internal/controller/metrics"
@@ -525,7 +526,13 @@ func (r *UserReconciler) syncStatusFields(ctx context.Context, user *authv1alpha
 		// Route through CalculateRenewalTime so the NextRenewalAt written here
 		// obeys the same safety floor as GetRequeueAfter, keeping the status
 		// field and the requeue timer in agreement.
+		// The renewal follows the lifetime the signer issued, which can be
+		// shorter than spec.auth.ttl; the spec is only the fallback when there
+		// is no certificate to read.
 		certDuration := auth.GetAuthDuration(user)
+		if issued, _, _, err := certs.ExtractCertificateTTL(ctx, r.Client, user.Name); err == nil && issued > 0 {
+			certDuration = issued
+		}
 		expected, calcErr := r.RenewalCalculator.CalculateRenewalTime(user, certExpiry, certDuration)
 		if calcErr != nil {
 			logger.Error(calcErr, "Failed to calculate expected renewal time")
