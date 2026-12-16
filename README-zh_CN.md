@@ -116,7 +116,7 @@ kubectl --kubeconfig alice.kubeconfig get pods -A
 
 #### 🚧 规划中
 
-- [ ] **自助 Kubeconfig 引导与同步** —— `kubeuser init`/`kubeuser sync` CLI,支持邮件下发的一次性引导 Token 和基于 mTLS 认证的凭据同步 ([跟踪 issue](https://github.com/openkube-hub/KubeUser/issues/111))
+- [ ] **自助 Kubeconfig 引导与同步** —— `kubeuser init`/`kubeuser sync` CLI,支持邮件下发的一次性引导 Token;`sync` 通过 API Server 读取用户自己的 kubeconfig Secret(RBAC 自读) ([跟踪 issue](https://github.com/openkube-hub/KubeUser/issues/111))
 - [ ] **kubectl 插件** —— `kubectl kubeuser kubeconfig <name>`,替代手动 `kubectl get secret | base64 -d` 流程
 - [ ] **删除告警事件** —— User 删除时通过 admission warning 和 Warning 事件提醒:已签发证书在自然过期前仍然密码学有效(Kubernetes 不会为客户端证书查询 CRL/OCSP)
 

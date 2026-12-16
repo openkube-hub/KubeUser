@@ -37,8 +37,9 @@ kubectl logs -n kubeuser deployment/kubeuser-controller-manager | grep -i error
 ```bash
 kubectl get csr -l auth.openkube.io/user=<username>
 kubectl describe csr <csr-name>
+# ServiceAccount: <release> with Helm (e.g. kubeuser), kubeuser-controller-manager with kustomize
 kubectl auth can-i create certificatesigningrequests \
-  --as=system:serviceaccount:kubeuser:kubeuser-controller-manager
+  --as=system:serviceaccount:kubeuser:kubeuser
 ```
 
 ## CSR Stuck at `Approved` — No Kubeconfig Secret

@@ -15,8 +15,8 @@ installed.
 kubectl apply -f examples/rbac/
 kubectl apply -f examples/users/minimal-viewer.yaml
 kubectl wait --for=condition=Ready user/alice-viewer --timeout=60s
-kubectl get secret alice-viewer-kubeconfig \
-  -o jsonpath='{.data.kubeconfig}' | base64 -d > alice.kubeconfig
+kubectl get secret alice-viewer-kubeconfig -n kubeuser \
+  -o jsonpath='{.data.config}' | base64 -d > alice.kubeconfig
 ```
 
 These manifests are for humans reading the repo. Manifests consumed by

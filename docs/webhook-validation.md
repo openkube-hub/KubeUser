@@ -78,20 +78,20 @@ The validating webhook uses a **5-second timeout** per request to stay well unde
 The webhook requires TLS certificates to communicate securely with the Kubernetes API server. Certificate management varies by environment:
 
 ### Local Development and Testing
-Uses **self-signed certificates** managed internally by the controller without requiring cert-manager.
+`make run` generates a self-signed serving certificate with `hack/generate-local-certs.sh` into `/tmp/k8s-webhook-server/serving-certs` (only when `tls.crt` is missing). The controller itself does not create or rotate webhook certificates.
 
 ### Production Environments
 Uses **cert-manager** for proper certificate lifecycle management:
 
 - **Self-signed issuer**: A self-signed Certificate Authority is created for the webhook
 - **Automatic renewal**: cert-manager handles certificate renewal automatically
-- **CA injection**: cert-manager automatically injects the CA bundle into the ValidatingAdmissionWebhook configuration
+- **CA injection**: cert-manager injects the CA bundle into the webhook configurations (both mutating and validating with Helm; only the validating one with kustomize)
 - **RSA 2048-bit keys** with proper key usage for server authentication
 
 ## Prerequisites
 
 ### For Local Development
-- No additional prerequisites - webhook certificates are self-managed
+- `openssl`, used by `hack/generate-local-certs.sh`
 
 ### For Production
 - **cert-manager**: Must be installed in your cluster
@@ -132,14 +132,22 @@ spec:
 
 ### Validation Errors
 
+Webhook rejections are returned by the API server in this form (on `kubectl apply`):
+
+```
+Error from server (Forbidden): error when creating "user.yaml": admission webhook "vuser.auth.openkube.io" denied the request: <message>
+```
+
+The messages below are shown with the `admission webhook ... denied the request:` part.
+
 **Missing auth section:**
 ```
-error validating User resource: the auth section is mandatory. Please provide spec.auth.type
+admission webhook "vuser.auth.openkube.io" denied the request: the auth section is mandatory. Please provide spec.auth.type
 ```
 
 **Missing auth type:**
 ```
-error validating User resource: spec.auth.type is mandatory (e.g., x509)
+admission webhook "vuser.auth.openkube.io" denied the request: spec.auth.type is mandatory (e.g., x509)
 ```
 
 **Malformed email** (rejected by the CRD schema before the webhook runs):
@@ -149,43 +157,40 @@ The User "alice" is invalid: spec.email: Invalid value: "string": must be a sing
 
 **Missing Role:**
 ```
-error validating User resource: role 'non-existent-role' not found in namespace 'default'
+admission webhook "vuser.auth.openkube.io" denied the request: role 'non-existent-role' not found in namespace 'default'
 ```
 
 **Missing ClusterRole:**
 ```
-error validating User resource: clusterrole 'non-existent-cluster-role' not found
+admission webhook "vuser.auth.openkube.io" denied the request: clusterrole 'non-existent-cluster-role' not found
 ```
 
 **Both role types specified:**
 ```
-error validating User resource: cannot specify both existingRole and existingClusterRole for namespace 'default'
+admission webhook "vuser.auth.openkube.io" denied the request: cannot specify both existingRole and existingClusterRole for namespace 'default'
 ```
 
 **No role specified:**
 ```
-error validating User resource: either existingRole or existingClusterRole must be specified for namespace 'default'
+admission webhook "vuser.auth.openkube.io" denied the request: either existingRole or existingClusterRole must be specified for namespace 'default'
 ```
 
 **Invalid TTL (below 24h minimum):**
 ```
-error validating User resource: invalid auth specification: TTL must be at least 24h0m0s, got: 1h0m0s
+admission webhook "vuser.auth.openkube.io" denied the request: invalid auth specification: TTL must be at least 24h0m0s, got: 1h0m0s
 ```
 
 **Invalid TTL (above 1 year maximum):**
 ```
-error validating User resource: invalid auth specification: TTL must not exceed 8760h0m0s, got: 17520h0m0s
+admission webhook "vuser.auth.openkube.io" denied the request: invalid auth specification: TTL must not exceed 8760h0m0s, got: 17520h0m0s
 ```
 
 **Invalid renewal configuration (90% cap):**
 ```
-error validating User resource: invalid renewal configuration: renewBefore (22h) exceeds 90% of TTL (24h). Maximum allowed: 21h36m. This prevents aggressive renewal loops and API-server exhaustion
+admission webhook "vuser.auth.openkube.io" denied the request: renewBefore (22h0m0s) exceeds 90% of TTL (24h0m0s). Maximum allowed: 21h36m0s. This prevents aggressive renewal loops and API-server exhaustion
 ```
 
-**Invalid renewal configuration (15-minute safety floor):**
-```
-error validating User resource: invalid renewal configuration: renewBefore (23h50m) leaves less than 15 minutes of certificate life (TTL: 24h). This would cause immediate renewal loops. Minimum certificate life required: 15m
-```
+The webhook also rejects a `renewBefore` that leaves less than 15 minutes of certificate life. With the 24h minimum TTL the 90% cap is always the stricter limit, so in practice that error is not reached.
 
 ## Deployment
 
@@ -200,9 +205,9 @@ kubectl apply -k config/default
 ### Webhook Certificate Issues
 
 #### For Local Development
-Check controller logs for certificate generation issues:
+Check that `make run` found or generated the serving certificate:
 ```bash
-kubectl logs -n kubeuser deployment/kubeuser-controller-manager | grep -i webhook
+ls /tmp/k8s-webhook-server/serving-certs/
 ```
 
 #### For Production (cert-manager)
@@ -217,8 +222,8 @@ kubectl describe certificate kubeuser-webhook-cert -n kubeuser
 
 Check the webhook configuration and logs:
 ```bash
-# Check webhook configuration
-kubectl get validatingwebhookconfiguration user.auth.openkube.io -o yaml
+# Check webhook configuration (Helm: <release>-validating-webhook-configuration)
+kubectl get validatingwebhookconfiguration kubeuser-validating-webhook-configuration -o yaml
 
 # Check webhook logs
 kubectl logs -n kubeuser deployment/kubeuser-controller-manager | grep webhook

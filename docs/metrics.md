@@ -14,7 +14,7 @@ Metrics are exposed on the controller's metrics endpoint (default: `:8443/metric
 Counter tracking total certificate rotations.
 
 Labels:
-- `namespace`: User namespace
+- `namespace`: Always `""` (User is cluster-scoped)
 - `user`: User name
 - `status`: Rotation status (`success`, `failure`)
 
@@ -22,7 +22,7 @@ Labels:
 Histogram tracking certificate rotation duration.
 
 Labels:
-- `namespace`: User namespace
+- `namespace`: Always `""` (User is cluster-scoped)
 
 Buckets: 0.1, 0.5, 1, 2, 5, 10, 30 seconds
 
@@ -30,7 +30,7 @@ Buckets: 0.1, 0.5, 1, 2, 5, 10, 30 seconds
 Counter tracking certificate rotation errors.
 
 Labels:
-- `namespace`: User namespace
+- `namespace`: Always `""` (User is cluster-scoped)
 - `user`: User name
 - `error_type`: Error category (`csr_approval`, `atomic_flip`, `key_generation`)
 
@@ -40,14 +40,14 @@ Labels:
 Gauge tracking total number of managed users.
 
 Labels:
-- `namespace`: User namespace
-- `status`: User status (`active`, `pending`, `error`, `renewing`)
+- `namespace`: Always `"cluster"` (User is cluster-scoped)
+- `status`: The User's `status.phase` as written (`Pending`, `Active`, `Ready`, `Renewing`, `Expired`, `Error`), or `unknown` when the phase is empty
 
 #### `kubeuser_user_sync_status`
 Gauge tracking user sync status (1=synced, 0=pending).
 
 Labels:
-- `namespace`: User namespace
+- `namespace`: Always `""` (User is cluster-scoped)
 - `user`: User name
 
 ### Performance Metrics
@@ -100,7 +100,7 @@ Counter tracking rotations throttled to prevent thundering herd.
 Gauge tracking certificate expiry time as Unix timestamp.
 
 Labels:
-- `namespace`: User namespace
+- `namespace`: Always `""` (User is cluster-scoped)
 - `user`: User name
 - `cert_type`: Certificate type (e.g., `client`)
 
@@ -108,13 +108,13 @@ Labels:
 Gauge tracking number of certificates expiring within 24 hours.
 
 Labels:
-- `namespace`: User namespace
+- `namespace`: Always `"cluster"` (User is cluster-scoped)
 
 #### `kubeuser_certs_expiring_7d`
 Gauge tracking number of certificates expiring within 7 days.
 
 Labels:
-- `namespace`: User namespace
+- `namespace`: Always `"cluster"` (User is cluster-scoped)
 
 ## Example Queries
 
