@@ -541,3 +541,238 @@ func TestX509Provider_NearExpiryReissueOnlyWithoutAutoRenew(t *testing.T) {
 		})
 	}
 }
+
+// capSignApproved plays a signer that caps certificate lifetimes, like
+// kube-controller-manager with --cluster-signing-duration: every approved CSR
+// without a certificate gets one valid for its requested expirationSeconds,
+// but never longer than maxTTL. notBefore is backdated 5 minutes, as there.
+func capSignApproved(t *testing.T, cli ctrlclient.Client, caKey *rsa.PrivateKey, maxTTL time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	var list certv1.CertificateSigningRequestList
+	if err := cli.List(ctx, &list); err != nil {
+		t.Fatalf("list CSRs: %v", err)
+	}
+	for i := range list.Items {
+		csr := &list.Items[i]
+		approved := false
+		for _, cond := range csr.Status.Conditions {
+			approved = approved || (cond.Type == certv1.CertificateApproved && cond.Status == corev1.ConditionTrue)
+		}
+		if !approved || len(csr.Status.Certificate) > 0 {
+			continue
+		}
+		block, _ := pem.Decode(csr.Spec.Request)
+		if block == nil {
+			t.Fatalf("CSR %s request is not PEM", csr.Name)
+		}
+		req, err := x509.ParseCertificateRequest(block.Bytes)
+		if err != nil {
+			t.Fatalf("parse CSR %s: %v", csr.Name, err)
+		}
+		lifetime := maxTTL
+		if csr.Spec.ExpirationSeconds != nil {
+			lifetime = min(lifetime, time.Duration(*csr.Spec.ExpirationSeconds)*time.Second)
+		}
+		notBefore := time.Now().Add(-5 * time.Minute)
+		ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "capping-signer"}, IsCA: true,
+			BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, NotBefore: notBefore, NotAfter: notBefore.Add(10 * 365 * 24 * time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+			SerialNumber: big.NewInt(time.Now().UnixNano()),
+			Subject:      req.Subject,
+			NotBefore:    notBefore,
+			NotAfter:     notBefore.Add(lifetime),
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		}, ca, req.PublicKey, caKey)
+		if err != nil {
+			t.Fatalf("sign CSR %s: %v", csr.Name, err)
+		}
+		csr.Status.Certificate = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+		if err := cli.Status().Update(ctx, csr); err != nil {
+			t.Fatalf("store certificate of CSR %s: %v", csr.Name, err)
+		}
+	}
+}
+
+// TestX509Provider_SignerCappedTTLConverges is the regression guard for a
+// rotation loop. When the signer caps certificates below spec.auth.ttl
+// (here 720h against the default 2160h), every certificate it issues looks
+// like one with a different TTL, so the TTL-change gate used to open again
+// after each rotation and the kubeconfig was rewritten about once a second.
+// The certificate is converged once it was requested with the current TTL:
+// the gate stays closed, the cap is reported with a Warning event, and the
+// next renewal is scheduled from the lifetime that was issued.
+//
+// A kubeconfig written by an older release does not record what it was
+// requested with, so it is rotated once, and then converges the same way.
+//
+// With auto-renewal off, the near-expiry reissue takes over renewal. Its
+// threshold was a quarter of spec.auth.ttl (540h): a signer capping below
+// that issued certificates that were inside the threshold from the start,
+// and the kubeconfig was deleted and reissued on every pass.
+func TestX509Provider_SignerCappedTTLConverges(t *testing.T) {
+	const ttl = 2160 * time.Hour
+	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate signer key: %v", err)
+	}
+	rootCA := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "kube-root-ca.crt", Namespace: "default"},
+		Data: map[string]string{"ca.crt": "test-ca"}}
+
+	tests := []struct {
+		name          string
+		signerMax     time.Duration
+		manualRenew   bool // autoRenew: false
+		olderRelease  bool // start from a capped kubeconfig with no requested TTL recorded
+		wantRotations int
+	}{
+		{name: "first issuance", signerMax: 720 * time.Hour, wantRotations: 0},
+		{name: "kubeconfig from an older release", signerMax: 720 * time.Hour, olderRelease: true, wantRotations: 1},
+		{name: "autoRenew false, cap below a quarter of spec.auth.ttl", signerMax: 500 * time.Hour, manualRenew: true, wantRotations: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			signerMax := tt.signerMax
+			user := missingKubeconfigUser(nil, 0)
+			user.Status = authv1alpha1.UserStatus{}
+			if tt.manualRenew {
+				autoRenew := false
+				user.Spec.Auth.AutoRenew = &autoRenew
+			}
+			objs := []ctrlclient.Object{rootCA.DeepCopy()}
+			if tt.olderRelease {
+				notBefore := time.Now().Add(-time.Hour)
+				objs = append(objs, kubeconfigWithCert(t, user.Name, notBefore, notBefore.Add(signerMax)))
+				expiry := metav1.NewTime(notBefore.Add(signerMax))
+				next := metav1.NewTime(expiry.Add(-signerMax / 3))
+				user.Status = authv1alpha1.UserStatus{Phase: authv1alpha1.PhaseActive, ExpiryTime: &expiry, NextRenewalAt: &next}
+			}
+			cli := newKeyTestClient(t, &createLog{}, objs...)
+			recorder := record.NewFakeRecorder(1000)
+			provider := NewX509Provider(cli, recorder, "", "", nil)
+
+			const passes = 40
+			var lastWrite int
+			var lastRV string
+			for pass := 1; pass <= passes; pass++ {
+				if _, _, err := provider.Ensure(context.Background(), user); err != nil {
+					t.Fatalf("pass %d: Ensure: %v", pass, err)
+				}
+				capSignApproved(t, cli, caKey, signerMax)
+				var secret corev1.Secret
+				if err := cli.Get(context.Background(), ctrlclient.ObjectKey{Namespace: keyTestNamespace, Name: "alice-kubeconfig"}, &secret); err == nil && secret.ResourceVersion != lastRV {
+					lastRV, lastWrite = secret.ResourceVersion, pass
+				}
+			}
+
+			var rotations, capped, reissues int
+			for done := false; !done; {
+				select {
+				case event := <-recorder.Events:
+					if strings.Contains(event, " RotationStarted ") {
+						rotations++
+					}
+					if strings.HasPrefix(event, "Warning CertificateTTLCapped ") {
+						capped++
+					}
+					if strings.Contains(event, " CertificateReissued ") {
+						reissues++
+					}
+				default:
+					done = true
+				}
+			}
+			if reissues != 0 {
+				t.Fatalf("CertificateReissued events = %d in %d passes: the near-expiry reissue keeps deleting a certificate the signer capped below spec.auth.ttl", reissues, passes)
+			}
+			if rotations != tt.wantRotations || lastWrite > passes/2 {
+				t.Fatalf("RotationStarted events = %d (want %d), last kubeconfig write in pass %d of %d: the TTL-change gate keeps rotating a certificate the signer caps below spec.auth.ttl", rotations, tt.wantRotations, lastWrite, passes)
+			}
+			if user.Status.Phase == authv1alpha1.PhaseRenewing {
+				t.Errorf("phase = Renewing after %d passes, want the User settled", passes)
+			}
+			if capped == 0 {
+				t.Error("no CertificateTTLCapped Warning event: the cap must be visible to the operator")
+			}
+
+			var secret corev1.Secret
+			if err := cli.Get(context.Background(), ctrlclient.ObjectKey{Namespace: keyTestNamespace, Name: "alice-kubeconfig"}, &secret); err != nil {
+				t.Fatalf("get kubeconfig: %v", err)
+			}
+			if got := secret.Annotations[authv1alpha1.RequestedTTLAnnotation]; got != ttl.String() {
+				t.Errorf("%s = %q, want %q", authv1alpha1.RequestedTTLAnnotation, got, ttl.String())
+			}
+			if tt.manualRenew {
+				return
+			}
+			if user.Status.ExpiryTime == nil || user.Status.NextRenewalAt == nil {
+				t.Fatalf("status expiryTime/nextRenewalAt not set: %+v", user.Status)
+			}
+			buffer := user.Status.ExpiryTime.Sub(user.Status.NextRenewalAt.Time)
+			if want := time.Duration(float64(signerMax) * 0.33); buffer < want-5*time.Minute || buffer > want+5*time.Minute {
+				t.Errorf("nextRenewalAt is %v before expiry, want ~%v (33%% of the issued %v): renewal must follow the issued lifetime, not spec.auth.ttl", buffer, want, signerMax)
+			}
+		})
+	}
+}
+
+// TestX509Provider_TTLGateComparesRequestedTTL guards the other side of the
+// signer-cap rule: only a certificate requested with the TTL the spec asks
+// for now is converged. When spec.auth.ttl changed since the request, the
+// certificate must still be rotated, capped or not.
+func TestX509Provider_TTLGateComparesRequestedTTL(t *testing.T) {
+	tests := []struct {
+		name         string
+		specTTL      time.Duration
+		issued       time.Duration
+		requested    string // annotation value; "" for none
+		wantRotation bool
+		wantCapped   bool
+	}{
+		{name: "capped, requested with current spec", specTTL: 2160 * time.Hour, issued: 720 * time.Hour, requested: "2160h0m0s", wantCapped: true},
+		{name: "capped, spec raised since the request", specTTL: 2160 * time.Hour, issued: 720 * time.Hour, requested: "720h0m0s", wantRotation: true},
+		{name: "spec lowered since the request", specTTL: 100 * time.Hour, issued: 720 * time.Hour, requested: "720h0m0s", wantRotation: true},
+		{name: "no requested TTL recorded (older release)", specTTL: 2160 * time.Hour, issued: 720 * time.Hour, wantRotation: true},
+		{name: "unparsable annotation", specTTL: 2160 * time.Hour, issued: 720 * time.Hour, requested: "90d", wantRotation: true},
+		{name: "issued as requested", specTTL: 720 * time.Hour, issued: 720 * time.Hour, requested: "720h0m0s"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			notBefore := time.Now().Add(-time.Hour)
+			notAfter := notBefore.Add(tt.issued)
+			user := missingKubeconfigUser(nil, time.Until(notAfter))
+			user.Spec.Auth.TTL = tt.specTTL.String()
+			secret := kubeconfigWithCert(t, user.Name, notBefore, notAfter)
+			if tt.requested != "" {
+				secret.Annotations = map[string]string{authv1alpha1.RequestedTTLAnnotation: tt.requested}
+			}
+			cli := newKeyTestClient(t, &createLog{}, secret)
+			recorder := record.NewFakeRecorder(100)
+			provider := NewX509Provider(cli, recorder, "", "", nil)
+
+			if _, _, err := provider.Ensure(context.Background(), user); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			var rotations, capped int
+			for done := false; !done; {
+				select {
+				case event := <-recorder.Events:
+					if strings.Contains(event, " RotationStarted ") {
+						rotations++
+					}
+					if strings.HasPrefix(event, "Warning CertificateTTLCapped ") {
+						capped++
+					}
+				default:
+					done = true
+				}
+			}
+			if (rotations == 1) != tt.wantRotation {
+				t.Errorf("RotationStarted events = %d, want rotation = %v", rotations, tt.wantRotation)
+			}
+			if (capped == 1) != tt.wantCapped {
+				t.Errorf("CertificateTTLCapped events = %d, want capped = %v", capped, tt.wantCapped)
+			}
+		})
+	}
+}

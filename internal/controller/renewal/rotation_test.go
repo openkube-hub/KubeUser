@@ -605,7 +605,7 @@ func TestRotationManager_AtomicSecretUpdate_WritesOnlyKubeconfig(t *testing.T) {
 			cli := newFlipClient(t, recordSecretWrites(&writes, nil), tc.seed...)
 			rm := NewRotationManager(cli, record.NewFakeRecorder(10), "kubernetes.io/kube-apiserver-client", "", nil)
 
-			if err := rm.atomicSecretUpdate(context.Background(), flipUser(), newKeyPEM, signedCert); err != nil {
+			if err := rm.atomicSecretUpdate(context.Background(), flipUser(), newKeyPEM, signedCert, 0); err != nil {
 				t.Fatalf("atomicSecretUpdate: %v", err)
 			}
 
@@ -646,7 +646,7 @@ func TestRotationManager_AtomicSecretUpdate_LeavesLegacyKeyUntouched(t *testing.
 	rm := NewRotationManager(cli, record.NewFakeRecorder(10), "kubernetes.io/kube-apiserver-client", "", nil)
 	before := getKubeuserSecret(t, cli, "alice-key")
 
-	if err := rm.atomicSecretUpdate(context.Background(), flipUser(), newKeyPEM, signedCert); err != nil {
+	if err := rm.atomicSecretUpdate(context.Background(), flipUser(), newKeyPEM, signedCert, 0); err != nil {
 		t.Fatalf("atomicSecretUpdate: %v", err)
 	}
 
@@ -691,7 +691,7 @@ func TestRotationManager_AtomicSecretUpdate_FailureLeavesOldKubeconfigIntact(t *
 	rm := NewRotationManager(cli, record.NewFakeRecorder(10), "kubernetes.io/kube-apiserver-client", "", nil)
 	before := getKubeuserSecret(t, cli, "alice-kubeconfig")
 
-	err := rm.atomicSecretUpdate(context.Background(), flipUser(), newKeyPEM, signedCert)
+	err := rm.atomicSecretUpdate(context.Background(), flipUser(), newKeyPEM, signedCert, 0)
 	if err == nil {
 		t.Fatal("atomicSecretUpdate returned nil although the kubeconfig Update failed: the rotation would be finalized without the new credential being stored")
 	}
@@ -738,12 +738,12 @@ func TestRotationManager_AtomicSecretUpdate_ReplayIsIdempotent(t *testing.T) {
 	)
 	rm := NewRotationManager(cli, record.NewFakeRecorder(10), "kubernetes.io/kube-apiserver-client", "", nil)
 
-	if err := rm.atomicSecretUpdate(context.Background(), flipUser(), newKeyPEM, signedCert); err != nil {
+	if err := rm.atomicSecretUpdate(context.Background(), flipUser(), newKeyPEM, signedCert, 0); err != nil {
 		t.Fatalf("first atomicSecretUpdate: %v", err)
 	}
 	first := getKubeuserSecret(t, cli, "alice-kubeconfig").Data["config"]
 
-	if err := rm.atomicSecretUpdate(context.Background(), flipUser(), newKeyPEM, signedCert); err != nil {
+	if err := rm.atomicSecretUpdate(context.Background(), flipUser(), newKeyPEM, signedCert, 0); err != nil {
 		t.Fatalf("replayed atomicSecretUpdate failed, a crash between the write and the status update would wedge the rotation: %v", err)
 	}
 	second := getKubeuserSecret(t, cli, "alice-kubeconfig").Data["config"]
@@ -776,10 +776,10 @@ func TestRotationManager_AtomicSecretUpdate_EmbedsGivenKeyAndCert(t *testing.T) 
 
 	// Previous credential first, so the assertion below proves replacement
 	// rather than a first write.
-	if err := rm.atomicSecretUpdate(context.Background(), flipUser(), oldKeyPEM, oldCert); err != nil {
+	if err := rm.atomicSecretUpdate(context.Background(), flipUser(), oldKeyPEM, oldCert, 0); err != nil {
 		t.Fatalf("seed atomicSecretUpdate: %v", err)
 	}
-	if err := rm.atomicSecretUpdate(context.Background(), flipUser(), newKeyPEM, newCert); err != nil {
+	if err := rm.atomicSecretUpdate(context.Background(), flipUser(), newKeyPEM, newCert, 0); err != nil {
 		t.Fatalf("atomicSecretUpdate: %v", err)
 	}
 
@@ -831,7 +831,7 @@ func TestRotationManager_AtomicSecretUpdate_PreservesDefaultNamespace(t *testing
 	newKeyPEM := []byte("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----")
 	signedCert := []byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----")
 
-	if err := rm.atomicSecretUpdate(context.Background(), user, newKeyPEM, signedCert); err != nil {
+	if err := rm.atomicSecretUpdate(context.Background(), user, newKeyPEM, signedCert, 0); err != nil {
 		t.Fatalf("atomicSecretUpdate: %v", err)
 	}
 

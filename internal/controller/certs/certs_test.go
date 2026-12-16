@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -267,7 +268,7 @@ func TestPersistKubeconfig_UsesDefaultNamespace(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "alice"},
 				Spec:       authv1alpha1.UserSpec{DefaultNamespace: tt.defaultNamespace},
 			}
-			if err := persistKubeconfig(context.Background(), cli, user, certPEM, keyPEM, "cluster"); err != nil {
+			if err := persistKubeconfig(context.Background(), cli, user, certPEM, keyPEM, "cluster", 0); err != nil {
 				t.Fatalf("persistKubeconfig: %v", err)
 			}
 			got := &corev1.Secret{}
@@ -344,6 +345,13 @@ const testCertDuration = 90 * 24 * time.Hour
 // by a throwaway CA and valid until notAfter.
 func signClientCert(t *testing.T, pub *rsa.PublicKey, notAfter time.Time) []byte {
 	t.Helper()
+	return signClientCertWindow(t, pub, time.Now().Add(-time.Minute), notAfter)
+}
+
+// signClientCertWindow signs a client certificate for pub valid from
+// notBefore to notAfter.
+func signClientCertWindow(t *testing.T, pub *rsa.PublicKey, notBefore, notAfter time.Time) []byte {
+	t.Helper()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate CA key: %v", err)
@@ -352,7 +360,7 @@ func signClientCert(t *testing.T, pub *rsa.PublicKey, notAfter time.Time) []byte
 	leaf := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "alice"},
-		NotBefore:    time.Now().Add(-time.Minute),
+		NotBefore:    notBefore,
 		NotAfter:     notAfter,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
@@ -369,6 +377,15 @@ func issuedKubeconfig(t *testing.T, notAfter time.Time) (*corev1.Secret, []byte)
 	t.Helper()
 	keyPEM, key := makeKeyPEM(t)
 	return kubeconfigSecretFor(t, signClientCert(t, &key.PublicKey, notAfter), keyPEM), keyPEM
+}
+
+// expiringKubeconfig builds alice-kubeconfig with a certificate issued for
+// lifetime that has only left of it remaining.
+func expiringKubeconfig(t *testing.T, lifetime, left time.Duration) (*corev1.Secret, []byte) {
+	t.Helper()
+	keyPEM, key := makeKeyPEM(t)
+	notAfter := time.Now().Add(left)
+	return kubeconfigSecretFor(t, signClientCertWindow(t, &key.PublicKey, notAfter.Add(-lifetime), notAfter), keyPEM), keyPEM
 }
 
 // manualRenewAlice is alice with auto-renewal off: the User the near-expiry
@@ -1349,7 +1366,7 @@ func TestEnsureCertKubeconfig_FailedStaleKeyDeleteRequeues(t *testing.T) {
 // kubeconfig from the cache as an issued credential, or start an issuance
 // before the deletion is observed.
 func TestEnsureCertKubeconfig_NearExpiryRotationEndsPass(t *testing.T) {
-	cfgSecret, _ := issuedKubeconfig(t, time.Now().Add(time.Hour))
+	cfgSecret, _ := expiringKubeconfig(t, testCertDuration, time.Hour)
 	oldCSR := &certv1.CertificateSigningRequest{ObjectMeta: metav1.ObjectMeta{Name: "alice-csr"}}
 	rec := &callRecorder{}
 	cli := newRecordingClient(t, rec, cfgSecret, oldCSR)
@@ -1379,7 +1396,7 @@ func TestEnsureCertKubeconfig_NearExpiryRotationEndsPass(t *testing.T) {
 // planted key. Now the outcome of the delete must not matter: the reissue
 // goes ahead, and the new CSR and kubeconfig carry a controller key.
 func TestNearExpiry_PlantedPendingKeyIsNeverUsed(t *testing.T) {
-	cfgSecret, oldKeyPEM := issuedKubeconfig(t, time.Now().Add(time.Hour))
+	cfgSecret, oldKeyPEM := expiringKubeconfig(t, testCertDuration, time.Hour)
 	plantedPEM, _ := makeKeyPEM(t)
 	planted := map[string][]byte{"alice-issuance-temp": plantedPEM}
 	rec := &callRecorder{failDelete: map[string]bool{"alice-issuance-temp": true}}
@@ -1625,4 +1642,41 @@ func containsSubstring(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+// TestNearExpiryReissue_ThresholdFromIssuedLifetime guards the reissue
+// threshold of a certificate the signer capped below spec.auth.ttl. The
+// threshold was a quarter of the spec TTL: with 2160h requested that is 540h,
+// longer than a whole 500h certificate, so every new certificate was inside
+// it and the kubeconfig was deleted and reissued on the next pass, forever.
+// The threshold must be a quarter of the lifetime that was issued.
+func TestNearExpiryReissue_ThresholdFromIssuedLifetime(t *testing.T) {
+	const issued = 500 * time.Hour // testCertDuration (2160h) is requested
+	tests := []struct {
+		name        string
+		left        time.Duration
+		wantReissue bool
+	}{
+		{name: "fresh capped certificate", left: issued - time.Minute},
+		{name: "capped certificate, 130h left", left: 130 * time.Hour},
+		{name: "capped certificate, 120h left (under a quarter of 500h)", left: 120 * time.Hour, wantReissue: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfgSecret, _ := expiringKubeconfig(t, issued, tt.left)
+			cli := newRecordingClient(t, &callRecorder{}, cfgSecret)
+
+			_, requeue, reason, err := EnsureCertKubeconfigWithDuration(context.Background(), cli, keystore.New(), manualRenewAlice(), testCertDuration, "", "")
+			if err != nil {
+				t.Fatalf("EnsureCertKubeconfigWithDuration: %v", err)
+			}
+			deleted := getSecret(t, cli, "alice-kubeconfig") == nil
+			if deleted != tt.wantReissue || (reason != "") != tt.wantReissue || requeue != tt.wantReissue {
+				t.Fatalf("kubeconfig deleted = %v, reason = %q, requeue = %v, want reissue = %v: the reissue threshold must be a quarter of the issued %v, not of spec.auth.ttl %v", deleted, reason, requeue, tt.wantReissue, issued, testCertDuration)
+			}
+			if tt.wantReissue && !strings.Contains(reason, "reissue threshold of 125h0m0s") {
+				t.Errorf("reason = %q, want the threshold of 125h0m0s (a quarter of %v)", reason, issued)
+			}
+		})
+	}
 }
