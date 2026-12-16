@@ -236,6 +236,9 @@ When a certificate comes back shorter than requested, KubeUser keeps it:
 - Renewal is scheduled from the lifetime that was issued (33% remaining, or
   `spec.auth.renewBefore`), so a 720h certificate renews about 238h before
   it expires.
+- With `autoRenew: false`, the near-expiry reissue fires when a quarter of
+  the issued lifetime is left (or `KUBEUSER_ROTATION_THRESHOLD`), so a 500h
+  certificate is reissued 125h before it expires.
 
 To clear the warning, set `spec.auth.ttl` (or the Helm `authDefaults.ttl`
 default) at or below the signer's maximum. To find the maximum on a

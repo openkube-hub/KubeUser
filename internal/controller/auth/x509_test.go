@@ -605,9 +605,13 @@ func capSignApproved(t *testing.T, cli ctrlclient.Client, caKey *rsa.PrivateKey,
 //
 // A kubeconfig written by an older release does not record what it was
 // requested with, so it is rotated once, and then converges the same way.
+//
+// With auto-renewal off, the near-expiry reissue takes over renewal. Its
+// threshold was a quarter of spec.auth.ttl (540h): a signer capping below
+// that issued certificates that were inside the threshold from the start,
+// and the kubeconfig was deleted and reissued on every pass.
 func TestX509Provider_SignerCappedTTLConverges(t *testing.T) {
 	const ttl = 2160 * time.Hour
-	const signerMax = 720 * time.Hour
 	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("generate signer key: %v", err)
@@ -617,16 +621,24 @@ func TestX509Provider_SignerCappedTTLConverges(t *testing.T) {
 
 	tests := []struct {
 		name          string
+		signerMax     time.Duration
+		manualRenew   bool // autoRenew: false
 		olderRelease  bool // start from a capped kubeconfig with no requested TTL recorded
 		wantRotations int
 	}{
-		{name: "first issuance", wantRotations: 0},
-		{name: "kubeconfig from an older release", olderRelease: true, wantRotations: 1},
+		{name: "first issuance", signerMax: 720 * time.Hour, wantRotations: 0},
+		{name: "kubeconfig from an older release", signerMax: 720 * time.Hour, olderRelease: true, wantRotations: 1},
+		{name: "autoRenew false, cap below a quarter of spec.auth.ttl", signerMax: 500 * time.Hour, manualRenew: true, wantRotations: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			signerMax := tt.signerMax
 			user := missingKubeconfigUser(nil, 0)
 			user.Status = authv1alpha1.UserStatus{}
+			if tt.manualRenew {
+				autoRenew := false
+				user.Spec.Auth.AutoRenew = &autoRenew
+			}
 			objs := []ctrlclient.Object{rootCA.DeepCopy()}
 			if tt.olderRelease {
 				notBefore := time.Now().Add(-time.Hour)
@@ -653,7 +665,7 @@ func TestX509Provider_SignerCappedTTLConverges(t *testing.T) {
 				}
 			}
 
-			var rotations, capped int
+			var rotations, capped, reissues int
 			for done := false; !done; {
 				select {
 				case event := <-recorder.Events:
@@ -663,9 +675,15 @@ func TestX509Provider_SignerCappedTTLConverges(t *testing.T) {
 					if strings.HasPrefix(event, "Warning CertificateTTLCapped ") {
 						capped++
 					}
+					if strings.Contains(event, " CertificateReissued ") {
+						reissues++
+					}
 				default:
 					done = true
 				}
+			}
+			if reissues != 0 {
+				t.Fatalf("CertificateReissued events = %d in %d passes: the near-expiry reissue keeps deleting a certificate the signer capped below spec.auth.ttl", reissues, passes)
 			}
 			if rotations != tt.wantRotations || lastWrite > passes/2 {
 				t.Fatalf("RotationStarted events = %d (want %d), last kubeconfig write in pass %d of %d: the TTL-change gate keeps rotating a certificate the signer caps below spec.auth.ttl", rotations, tt.wantRotations, lastWrite, passes)
@@ -683,6 +701,9 @@ func TestX509Provider_SignerCappedTTLConverges(t *testing.T) {
 			}
 			if got := secret.Annotations[authv1alpha1.RequestedTTLAnnotation]; got != ttl.String() {
 				t.Errorf("%s = %q, want %q", authv1alpha1.RequestedTTLAnnotation, got, ttl.String())
+			}
+			if tt.manualRenew {
+				return
 			}
 			if user.Status.ExpiryTime == nil || user.Status.NextRenewalAt == nil {
 				t.Fatalf("status expiryTime/nextRenewalAt not set: %+v", user.Status)

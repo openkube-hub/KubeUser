@@ -212,11 +212,19 @@ func issueKubeconfig(ctx context.Context, r client.Client, keys *keystore.Store,
 // still be held at this point when the write of the kubeconfig went through
 // but was reported as failed.
 func handleCertificateRotation(ctx context.Context, r client.Client, keys *keystore.Store, user *authv1alpha1.User, cfgSecretName, csrName string, duration time.Duration) (string, error) {
-	rotationThreshold := getRotationThreshold(duration)
-	if helpers.GetAutoRenew(user) {
-		rotationThreshold = 0
+	// The threshold is a share of the lifetime the signer issued, which can
+	// be shorter than spec.auth.ttl: a share of the spec could exceed the
+	// whole certificate and reissue every new one at once.
+	thresholdFor := func(issued time.Duration) time.Duration {
+		if helpers.GetAutoRenew(user) {
+			return 0
+		}
+		if issued <= 0 {
+			issued = duration
+		}
+		return getRotationThreshold(issued)
 	}
-	needsRotation, certExpiry, err := checkCertificateRotation(ctx, r, cfgSecretName, rotationThreshold)
+	needsRotation, certExpiry, rotationThreshold, err := checkCertificateRotation(ctx, r, cfgSecretName, thresholdFor)
 	if err != nil {
 		return "", fmt.Errorf("failed to check certificate rotation: %w", err)
 	}
@@ -726,39 +734,47 @@ func tryRawDER(certData []byte) (time.Time, error) {
 	return cert.NotAfter, nil
 }
 
-// checkCertificateRotation checks if a certificate needs rotation based on
-// expiry, and returns the certificate's expiry when it does
-func checkCertificateRotation(ctx context.Context, r client.Client, cfgSecretName string, rotationThreshold time.Duration) (bool, time.Time, error) {
+// checkCertificateRotation reports whether the certificate in the kubeconfig
+// has less than threshold(issued) left, where issued is its NotAfter -
+// NotBefore (0 when it cannot be read). It returns the certificate's expiry
+// and the threshold it applied.
+func checkCertificateRotation(ctx context.Context, r client.Client, cfgSecretName string, threshold func(issued time.Duration) time.Duration) (bool, time.Time, time.Duration, error) {
 	userNamespace := helpers.GetKubeUserNamespace()
 	var existingCfg corev1.Secret
 	if err := r.Get(ctx, types.NamespacedName{Name: cfgSecretName, Namespace: userNamespace}, &existingCfg); err != nil {
 		if apierrors.IsNotFound(err) {
-			return false, time.Time{}, nil // No existing certificate, no rotation needed
+			return false, time.Time{}, 0, nil // No existing certificate, no rotation needed
 		}
-		return false, time.Time{}, err
+		return false, time.Time{}, 0, err
 	}
 
 	// Extract certificate from kubeconfig
 	kubeconfigData := existingCfg.Data["config"]
 	if kubeconfigData == nil {
-		return false, time.Time{}, nil // No kubeconfig data, needs recreation
+		return false, time.Time{}, 0, nil // No kubeconfig data, needs recreation
 	}
 
 	// Parse kubeconfig to extract client certificate
 	certData, err := extractClientCertFromKubeconfig(kubeconfigData)
 	if err != nil {
-		return false, time.Time{}, fmt.Errorf("failed to extract certificate from kubeconfig: %w", err)
+		return false, time.Time{}, 0, fmt.Errorf("failed to extract certificate from kubeconfig: %w", err)
 	}
 
 	// Check certificate expiry
 	certExpiry, err := extractCertificateExpiryWithFormatDetection(certData)
 	if err != nil {
-		return false, time.Time{}, fmt.Errorf("failed to extract certificate expiry: %w", err)
+		return false, time.Time{}, 0, fmt.Errorf("failed to extract certificate expiry: %w", err)
 	}
+
+	var issued time.Duration
+	if cert, err := parseCertificateFromData(certData); err == nil {
+		issued = cert.NotAfter.Sub(cert.NotBefore)
+	}
+	limit := threshold(issued)
 
 	// Check if certificate is expiring soon
 	timeUntilExpiry := time.Until(certExpiry)
-	return timeUntilExpiry < rotationThreshold, certExpiry, nil
+	return timeUntilExpiry < limit, certExpiry, limit, nil
 }
 
 // extractClientCertFromKubeconfig extracts client certificate data from kubeconfig YAML

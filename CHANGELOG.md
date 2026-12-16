@@ -144,7 +144,11 @@ for those releases are on the
   certificate requested with the current TTL is kept, and a
   `Warning CertificateTTLCapped` event reports the cap. After a rotation,
   renewal is scheduled from the issued lifetime instead of `spec.auth.ttl`,
-  which otherwise rotated a capped certificate every few hours. A kubeconfig
+  which otherwise rotated a capped certificate every few hours. With
+  `autoRenew: false` the near-expiry reissue threshold is now a quarter of
+  the issued lifetime: a quarter of the spec TTL could exceed the whole
+  capped certificate (540h against a 500h cap), so every new certificate was
+  deleted and reissued at once. A kubeconfig
   written by an older release is rotated once to record the annotation. See
   #151.
 - **A short `renewBefore` no longer deletes the kubeconfig at 75% of its
