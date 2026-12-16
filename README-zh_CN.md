@@ -1,11 +1,15 @@
 # KubeUser
 
 [![Latest Release](https://img.shields.io/github/v/release/openkube-hub/KubeUser?label=latest%20release&sort=semver)](https://github.com/openkube-hub/KubeUser/releases)
-[![Go Report Card](https://goreportcard.com/badge/github.com/openkube-hub/KubeUser)](https://goreportcard.com/report/github.com/openkube-hub/KubeUser)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](./LICENSE)
+[![Lint](https://github.com/openkube-hub/KubeUser/actions/workflows/lint.yml/badge.svg)](https://github.com/openkube-hub/KubeUser/actions/workflows/lint.yml)
+[![License](https://img.shields.io/github/license/openkube-hub/KubeUser)](./LICENSE)
 [![Tests](https://github.com/openkube-hub/KubeUser/actions/workflows/test.yml/badge.svg)](https://github.com/openkube-hub/KubeUser/actions/workflows/test.yml)
+[![Coverage Status](https://coveralls.io/repos/github/openkube-hub/KubeUser/badge.svg?branch=main)](https://coveralls.io/github/openkube-hub/KubeUser?branch=main)
 [![Go Version](https://img.shields.io/github/go-mod/go-version/openkube-hub/KubeUser)](./go.mod)
 [![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/kubeuser)](https://artifacthub.io/packages/search?repo=kubeuser)
+[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fopenkube-hub%2FKubeUser.svg?type=shield&issueType=license)](https://app.fossa.com/projects/git%2Bgithub.com%2Fopenkube-hub%2FKubeUser?ref=badge_shield&issueType=license)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/openkube-hub/KubeUser/badge)](https://scorecard.dev/viewer/?uri=github.com/openkube-hub/KubeUser)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/11871/badge)](https://www.bestpractices.dev/projects/11871)
 
 [English](./README.md) | 简体中文
 
