@@ -28,6 +28,7 @@ type X509Provider struct {
 	signerName        string // CSR signer name; see docs/cluster-compatibility.md
 	clusterName       string // Configurable kubeconfig cluster name
 	metrics           *metrics.Recorder
+	eventRecorder     record.EventRecorder
 	// issuanceKeys holds the private key of each initial issuance or reissue
 	// in progress, in process memory only. Rotation keys are held separately
 	// by the rotation manager, so a key generated for one flow is never picked
@@ -51,6 +52,7 @@ func NewX509Provider(c client.Client, eventRecorder record.EventRecorder, signer
 		signerName:        signerName,
 		clusterName:       clusterName,
 		metrics:           metricsRecorder,
+		eventRecorder:     eventRecorder,
 		issuanceKeys:      keystore.New(),
 	}
 }
@@ -191,8 +193,12 @@ func (p *X509Provider) Ensure(ctx context.Context, user *authv1alpha1.User) (boo
 
 	// Use existing certificate logic for initial creation or non-renewal updates
 	// CRITICAL: Capture statusChanged from certs package to bubble up to orchestrator
-	statusChanged, requeueNeeded, err := certs.EnsureCertKubeconfigWithDuration(ctx, p.client, p.issuanceKeys, user, duration, p.signerName, p.clusterName)
+	statusChanged, requeueNeeded, reissueReason, err := certs.EnsureCertKubeconfigWithDuration(ctx, p.client, p.issuanceKeys, user, duration, p.signerName, p.clusterName)
 	statusChanged = statusChanged || rotationAbandoned
+	if reissueReason != "" && p.eventRecorder != nil {
+		p.eventRecorder.Event(user, "Normal", "CertificateReissued",
+			fmt.Sprintf("Deleted kubeconfig secret %s-kubeconfig to reissue it with a new key: %s", user.Name, reissueReason))
+	}
 	if err != nil {
 		return statusChanged, nil, fmt.Errorf("failed to ensure certificate kubeconfig: %v", err)
 	}

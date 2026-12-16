@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -166,27 +167,34 @@ func issuedUserWithKubeconfig(t *testing.T, renewalDue bool) (*authv1alpha1.User
 		user.Status.NextRenewalAt = &due
 	}
 
+	return user, kubeconfigWithCert(t, user.Name, issuedAt, issuedAt.Add(ttl))
+}
+
+// kubeconfigWithCert builds the <name>-kubeconfig Secret holding a real key
+// and a client certificate valid from notBefore to notAfter.
+func kubeconfigWithCert(t *testing.T, name string, notBefore, notAfter time.Time) *corev1.Secret {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
 	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
 		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: user.Name},
-		NotBefore:    issuedAt,
-		NotAfter:     issuedAt.Add(ttl),
-	}, &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: user.Name}}, &key.PublicKey, key)
+		Subject:      pkix.Name{CommonName: name},
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
+	}, &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}}, &key.PublicKey, key)
 	if err != nil {
 		t.Fatalf("create certificate: %v", err)
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	kubeconfig, err := certs.BuildCertKubeconfig("https://kubernetes.default.svc", []byte("ca"), certPEM, keyPEM, user.Name)
+	kubeconfig, err := certs.BuildCertKubeconfig("https://kubernetes.default.svc", []byte("ca"), certPEM, keyPEM, name)
 	if err != nil {
 		t.Fatalf("build kubeconfig: %v", err)
 	}
-	return user, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: user.Name + "-kubeconfig", Namespace: keyTestNamespace},
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name + "-kubeconfig", Namespace: keyTestNamespace},
 		Data:       map[string][]byte{"config": kubeconfig},
 	}
 }
@@ -439,6 +447,96 @@ func TestX509Provider_estimateTTLChange_FreshCertificate(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Errorf("estimateTTLChange() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestX509Provider_NearExpiryReissueOnlyWithoutAutoRenew guards which path
+// renews a credential near expiry. The near-expiry reissue deletes the
+// kubeconfig once a quarter of the TTL is left, and it used to do so for every
+// User. A User with auto-renewal on and a renewBefore below a quarter of the
+// TTL then lost its kubeconfig at 75% of its life and got a credential issued
+// from scratch, before the rotation manager would renew it in place at the
+// time renewBefore sets. With auto-renewal on, only an expired certificate may
+// be reissued; otherwise the kubeconfig stays and the rotation manager decides.
+//
+// The certificate is real (720h, 76% through its life), no threshold override.
+func TestX509Provider_NearExpiryReissueOnlyWithoutAutoRenew(t *testing.T) {
+	const ttl = 720 * time.Hour
+	hours := func(h int) *metav1.Duration { return &metav1.Duration{Duration: time.Duration(h) * time.Hour} }
+	tests := []struct {
+		name           string
+		autoRenew      bool
+		renewBefore    *metav1.Duration
+		elapsed        time.Duration // of the certificate's life
+		noStatus       bool          // expiryTime and nextRenewalAt lost
+		wantKubeconfig bool
+		wantRotation   bool
+		wantReissue    string // substring of the CertificateReissued event; "" for none
+	}{
+		{name: "autoRenew, renewBefore 1h", autoRenew: true, renewBefore: hours(1), elapsed: ttl * 76 / 100, wantKubeconfig: true},
+		{name: "autoRenew, renewBefore 170h (below ttl/4)", autoRenew: true, renewBefore: hours(170), elapsed: ttl * 76 / 100, wantKubeconfig: true},
+		{name: "autoRenew, renewBefore 190h (above ttl/4)", autoRenew: true, renewBefore: hours(190), elapsed: ttl * 76 / 100, wantKubeconfig: true, wantRotation: true},
+		{name: "autoRenew, default renewBefore", autoRenew: true, elapsed: ttl * 76 / 100, wantKubeconfig: true, wantRotation: true},
+		{name: "autoRenew off, renewBefore 1h", renewBefore: hours(1), elapsed: ttl * 76 / 100, wantReissue: "within the reissue threshold"},
+		{name: "autoRenew, expired certificate, status lost", autoRenew: true, renewBefore: hours(1), elapsed: ttl + time.Hour, noStatus: true, wantReissue: "certificate expired at"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			notBefore := time.Now().Add(-tt.elapsed)
+			notAfter := notBefore.Add(ttl)
+			autoRenew := tt.autoRenew
+			user := missingKubeconfigUser(tt.renewBefore, time.Until(notAfter))
+			user.Spec.Auth.TTL = ttl.String()
+			user.Spec.Auth.AutoRenew = &autoRenew
+			switch {
+			case tt.noStatus:
+				user.Status = authv1alpha1.UserStatus{}
+			case !autoRenew:
+				user.Status.NextRenewalAt = nil
+			case tt.renewBefore != nil:
+				next := metav1.NewTime(notAfter.Add(-tt.renewBefore.Duration))
+				user.Status.NextRenewalAt = &next
+			default:
+				next := metav1.NewTime(notAfter.Add(-ttl / 3))
+				user.Status.NextRenewalAt = &next
+			}
+			cli := newKeyTestClient(t, &createLog{}, kubeconfigWithCert(t, user.Name, notBefore, notAfter))
+			recorder := record.NewFakeRecorder(100)
+			provider := NewX509Provider(cli, recorder, "", "", nil)
+
+			if _, _, err := provider.Ensure(context.Background(), user); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+
+			var rotations int
+			var reissues []string
+			for done := false; !done; {
+				select {
+				case event := <-recorder.Events:
+					if strings.Contains(event, " RotationStarted ") {
+						rotations++
+					}
+					if strings.Contains(event, " CertificateReissued ") {
+						reissues = append(reissues, event)
+					}
+				default:
+					done = true
+				}
+			}
+			kubeconfigKept := slices.Contains(secretNames(t, cli), "alice-kubeconfig")
+			if kubeconfigKept != tt.wantKubeconfig {
+				t.Errorf("kubeconfig kept = %v, want %v: with auto-renewal on, a certificate that has not expired must be renewed in place by the rotation manager, never deleted and reissued", kubeconfigKept, tt.wantKubeconfig)
+			}
+			if (rotations == 1) != tt.wantRotation {
+				t.Errorf("RotationStarted events = %d, want rotation = %v", rotations, tt.wantRotation)
+			}
+			switch {
+			case tt.wantReissue == "" && len(reissues) != 0:
+				t.Errorf("CertificateReissued events = %v, want none", reissues)
+			case tt.wantReissue != "" && (len(reissues) != 1 || !strings.Contains(reissues[0], tt.wantReissue)):
+				t.Errorf("CertificateReissued events = %v, want one containing %q: a deleted kubeconfig must not be visible only in the controller log", reissues, tt.wantReissue)
 			}
 		})
 	}

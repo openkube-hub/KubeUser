@@ -134,6 +134,16 @@ for those releases are on the
   approved. See #146.
 
 ### Fixed
+- **A short `renewBefore` no longer deletes the kubeconfig at 75% of its
+  life.** The near-expiry reissue deletes `<user>-kubeconfig` and issues a new
+  credential once a quarter of the TTL is left. It ran for every User, so an
+  `autoRenew: true` User with `renewBefore` below a quarter of the TTL lost its
+  kubeconfig for a few seconds and got a credential from scratch, before the
+  rotation manager would renew it in place at the time `renewBefore` sets.
+  With `autoRenew: true` the reissue now only replaces a certificate that has
+  already expired; renewal goes through the rotation manager. `autoRenew:
+  false` keeps the reissue at 75% of life. Every reissue now emits a
+  `CertificateReissued` event on the User with the reason. See #152.
 - **A User no longer stays in `Renewing` when no rotation is due.** A rotation
   only makes progress while its trigger holds (renewal due, or a TTL change).
   A User left in `Renewing` after that trigger went away, after a restart, or
