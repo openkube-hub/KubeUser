@@ -147,7 +147,7 @@ Plan your TTL accordingly. For short-lived access, use a short `ttl` and `autoRe
 
 - Kubernetes v1.28+
 - kubectl with cluster-admin permissions
-- cert-manager (required for webhook certificates)
+- cert-manager (required for webhook certificates). On Kubernetes older than v1.32, use cert-manager v1.19.x or older; see [Kubernetes Versions](docs/cluster-compatibility.md#kubernetes-versions)
 
 #### Install cert-manager
 

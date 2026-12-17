@@ -4,7 +4,7 @@ Spins up a local KubeUser development environment on [kind](https://kind.sigs.k8
 
 ## Prerequisites
 
-`kind` `kubectl` `helm` `curl` `docker` `make`
+`kind` `kubectl` `helm` `docker` `make`
 
 ## Usage
 
@@ -24,6 +24,9 @@ Spins up a local KubeUser development environment on [kind](https://kind.sigs.k8
 
 # Override the image tag
 IMG=ghcr.io/openkube-hub/kubeuser-controller:dev ./hack/setup-cluster.sh
+
+# Pin the cert-manager chart version
+CERT_MANAGER_VERSION=v1.19.6 ./hack/setup-cluster.sh
 ```
 
 ## What it does
@@ -33,7 +36,7 @@ IMG=ghcr.io/openkube-hub/kubeuser-controller:dev ./hack/setup-cluster.sh
 | 1 | If the `kubeuser` kind cluster is already up, reuse it and switch kubectl to `kind-kubeuser` (with `--recreate`, delete it instead) |
 | 2 | Otherwise create it from `hack/kind.yaml` (1 control-plane + 1 worker) |
 | 3 | Add/update the `jetstack` (and, with `--with-monitoring`, `prometheus-community`) Helm repos |
-| 4 | Install latest cert-manager (required: it issues the webhook and metrics TLS certs) |
+| 4 | Install cert-manager (required: it issues the webhook and metrics TLS certs). Version: `CERT_MANAGER_VERSION` if set, otherwise the newest chart in the jetstack repo, capped at v1.19.x below Kubernetes 1.32 (see [Kubernetes Versions](../docs/cluster-compatibility.md#kubernetes-versions)) |
 | 5 | Install kube-prometheus-stack + the KubeUser Grafana dashboard (only with `--with-monitoring`) |
 | 6 | `make docker-build` the controller image |
 | 7 | `kind load` the image into the cluster |
