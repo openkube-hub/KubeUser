@@ -16,12 +16,10 @@ import (
 	"github.com/openkube-hub/KubeUser/internal/controller/helpers"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -37,26 +35,20 @@ type UserWebhook struct {
 func (w *UserWebhook) SetupWithManager(mgr ctrl.Manager) error {
 	w.Client = mgr.GetClient()
 
-	return ctrl.NewWebhookManagedBy(mgr).
-		For(&authv1alpha1.User{}).
+	return ctrl.NewWebhookManagedBy(mgr, &authv1alpha1.User{}).
 		WithDefaulter(w).
 		WithValidator(w).
 		Complete()
 }
 
 // Compile-time checks to ensure UserWebhook implements required interfaces
-var _ webhook.CustomDefaulter = &UserWebhook{}
-var _ webhook.CustomValidator = &UserWebhook{}
+var _ admission.Defaulter[*authv1alpha1.User] = &UserWebhook{}
+var _ admission.Validator[*authv1alpha1.User] = &UserWebhook{}
 
-// Default implements webhook.CustomDefaulter
+// Default implements admission.Defaulter
 // This method is called by the mutating webhook to set default values before validation
 // Uses auth.GetSafeAuthSpec as the single source of truth for defaults
-func (w *UserWebhook) Default(ctx context.Context, obj runtime.Object) error {
-	user, ok := obj.(*authv1alpha1.User)
-	if !ok {
-		return fmt.Errorf("expected User object, got %T", obj)
-	}
-
+func (w *UserWebhook) Default(ctx context.Context, user *authv1alpha1.User) error {
 	logger := logf.FromContext(ctx).WithName("user-webhook-default")
 	logger.Info("Setting defaults for User", "user", user.Name)
 
@@ -84,13 +76,8 @@ func (w *UserWebhook) Default(ctx context.Context, obj runtime.Object) error {
 	return nil
 }
 
-// ValidateCreate implements admission.CustomValidator
-func (w *UserWebhook) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
-	user, ok := obj.(*authv1alpha1.User)
-	if !ok {
-		return nil, fmt.Errorf("expected User object, got %T", obj)
-	}
-
+// ValidateCreate implements admission.Validator
+func (w *UserWebhook) ValidateCreate(ctx context.Context, user *authv1alpha1.User) (admission.Warnings, error) {
 	// Stay well under kube-apiserver's default 10s webhook timeout.
 	// Each Get call in validateRoles/validateClusterRoles must complete within this budget.
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -130,13 +117,8 @@ func (w *UserWebhook) ValidateCreate(ctx context.Context, obj runtime.Object) (a
 	return nil, nil
 }
 
-// ValidateUpdate implements admission.CustomValidator
-func (w *UserWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	newUser, ok := newObj.(*authv1alpha1.User)
-	if !ok {
-		return nil, fmt.Errorf("expected User object, got %T", newObj)
-	}
-
+// ValidateUpdate implements admission.Validator
+func (w *UserWebhook) ValidateUpdate(ctx context.Context, oldUser, newUser *authv1alpha1.User) (admission.Warnings, error) {
 	// Stay well under kube-apiserver's default 10s webhook timeout.
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -183,8 +165,8 @@ func (w *UserWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj runtime
 	return nil, nil
 }
 
-// ValidateDelete implements admission.CustomValidator
-func (w *UserWebhook) ValidateDelete(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
+// ValidateDelete implements admission.Validator
+func (w *UserWebhook) ValidateDelete(ctx context.Context, user *authv1alpha1.User) (admission.Warnings, error) {
 	// No validation needed for delete operations
 	return nil, nil
 }

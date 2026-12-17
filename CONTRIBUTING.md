@@ -38,7 +38,7 @@ Make sure the following tools are installed before you begin:
 
 | Tool | Version | Purpose |
 |------|---------|---------|
-| [Go](https://go.dev/dl/) | 1.24+ | Build and test |
+| [Go](https://go.dev/dl/) | 1.26+ | Build and test (the exact toolchain in `go.mod` is downloaded automatically) |
 | [kubectl](https://kubernetes.io/docs/tasks/tools/) | Latest | Cluster interaction |
 | [kind](https://kind.sigs.k8s.io/docs/user/quick-start/) | Latest | Local cluster for e2e tests |
 | [Docker](https://docs.docker.com/get-docker/) | Latest | Building images |
