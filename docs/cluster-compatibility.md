@@ -31,6 +31,29 @@ indefinitely — see
 
 ---
 
+## Kubernetes Versions
+
+KubeUser needs **Kubernetes v1.28 or newer**. The User CRD uses CEL validation
+rules (`x-kubernetes-validations`), so older API servers cannot install it.
+
+The full scenario suite (issuance, rotation, RBAC, both webhooks, controller
+restart, deletion cleanup) passes on Kubernetes **v1.28.15** and **v1.35.0**.
+
+cert-manager, which KubeUser needs for its webhook and metrics certificates,
+has its own floor. The CRDs of cert-manager **v1.20 and newer** use
+`selectableFields`, which a v1.28 API server rejects with
+`.spec.versions[0].selectableFields: field not declared in schema`:
+
+| Kubernetes | cert-manager |
+|------------|--------------|
+| v1.28 – v1.31 | v1.19.x or older (v1.19.6 tested on v1.28) |
+| v1.32 and newer | any current release |
+
+`hack/setup-cluster.sh` follows this table; set `CERT_MANAGER_VERSION` to
+override it.
+
+---
+
 ## Compatibility Matrix
 
 | Platform | Status | Notes |

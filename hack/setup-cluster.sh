@@ -26,7 +26,7 @@ for arg in "$@"; do
 done
 
 # ── Dependency check ───────────────────────────────────────────────────────────
-for cmd in kind kubectl helm curl docker make; do
+for cmd in kind kubectl helm docker make; do
   command -v "$cmd" &>/dev/null || die "'$cmd' not found — please install it first."
 done
 
@@ -73,10 +73,20 @@ helm repo update
 success "Helm repos ready."
 
 # ── 4. cert-manager ───────────────────────────────────────────────────────────
-CERT_MANAGER_VERSION=$(
-  curl -s https://api.github.com/repos/cert-manager/cert-manager/releases/latest \
-    | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/'
-)
+# CERT_MANAGER_VERSION pins the chart version. By default take the newest
+# chart the jetstack repo publishes (a GitHub release can be ahead of it).
+# Below Kubernetes 1.32, cap at v1.19.x: the CRDs of cert-manager v1.20+ use
+# selectableFields, which older API servers reject.
+if [[ -z "${CERT_MANAGER_VERSION:-}" ]]; then
+  K8S_MINOR=$(kubectl version -o json | sed -n '/"serverVersion"/,/}/p' \
+    | grep '"minor"' | head -1 | tr -dc '0-9')
+  [[ -n "${K8S_MINOR}" ]] || die "Could not read the Kubernetes server version."
+  CM_FILTER='^v'
+  (( K8S_MINOR < 32 )) && CM_FILTER='^v1\.19\.'
+  CERT_MANAGER_VERSION=$(helm search repo jetstack/cert-manager --versions \
+    | awk 'NR>1 {print $2}' | grep -E "${CM_FILTER}" | head -1)
+  [[ -n "${CERT_MANAGER_VERSION}" ]] || die "No cert-manager chart found in the jetstack repo."
+fi
 info "Installing cert-manager ${CERT_MANAGER_VERSION}…"
 
 helm upgrade --install cert-manager jetstack/cert-manager \

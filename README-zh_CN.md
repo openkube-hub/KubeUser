@@ -144,7 +144,7 @@ kubectl --kubeconfig alice.kubeconfig get pods -A
 
 - Kubernetes v1.28+
 - 具有 cluster-admin 权限的 kubectl
-- cert-manager(webhook 证书所需)
+- cert-manager(webhook 证书所需)。Kubernetes 低于 v1.32 时,请使用 cert-manager v1.19.x 或更早版本,参见 [Kubernetes Versions](docs/cluster-compatibility.md#kubernetes-versions)
 
 #### 安装 cert-manager
 

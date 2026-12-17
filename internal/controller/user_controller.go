@@ -767,7 +767,9 @@ func (r *UserReconciler) updateAggregateMetrics() {
 func (r *UserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Initialize event recorder if not already set
 	if r.EventRecorder == nil {
-		r.EventRecorder = mgr.GetEventRecorderFor("user-controller")
+		// The events.k8s.io recorder from GetEventRecorder has a different
+		// interface; every Event call would have to move with it.
+		r.EventRecorder = mgr.GetEventRecorderFor("user-controller") //nolint:staticcheck // SA1019: keep record.EventRecorder until the events API migration
 	}
 
 	// Default signer name if not specified
