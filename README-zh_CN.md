@@ -7,7 +7,6 @@
 [![Coverage Status](https://coveralls.io/repos/github/openkube-hub/KubeUser/badge.svg?branch=main)](https://coveralls.io/github/openkube-hub/KubeUser?branch=main)
 [![Go Version](https://img.shields.io/github/go-mod/go-version/openkube-hub/KubeUser)](./go.mod)
 [![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/kubeuser)](https://artifacthub.io/packages/search?repo=kubeuser)
-[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fopenkube-hub%2FKubeUser.svg?type=large&issueType=license)](https://app.fossa.com/projects/git%2Bgithub.com%2Fopenkube-hub%2FKubeUser?ref=badge_large&issueType=license)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/openkube-hub/KubeUser/badge)](https://scorecard.dev/viewer/?uri=github.com/openkube-hub/KubeUser)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/11871/badge)](https://www.bestpractices.dev/projects/11871)
 
@@ -398,3 +397,11 @@ kubectl apply -f examples/users/minimal-viewer.yaml
 ---
 
 如果 KubeUser 对你有帮助,欢迎在 GitHub 上点一个 ⭐!
+
+---
+
+## 许可证
+
+KubeUser 基于 [Apache License 2.0](./LICENSE) 开源。
+
+[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fopenkube-hub%2FKubeUser.svg?type=large&issueType=license)](https://app.fossa.com/projects/git%2Bgithub.com%2Fopenkube-hub%2FKubeUser?ref=badge_large&issueType=license)
