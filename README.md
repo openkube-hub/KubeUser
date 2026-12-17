@@ -408,10 +408,6 @@ code style, commit format, testing, and PR checklist.
 
 ---
 
-If you find KubeUser useful, please consider giving it a ⭐ on GitHub!
-
----
-
 ## License
 
 KubeUser is licensed under the [Apache License 2.0](./LICENSE).

@@ -396,10 +396,6 @@ kubectl apply -f examples/users/minimal-viewer.yaml
 
 ---
 
-如果 KubeUser 对你有帮助,欢迎在 GitHub 上点一个 ⭐!
-
----
-
 ## 许可证
 
 KubeUser 基于 [Apache License 2.0](./LICENSE) 开源。
