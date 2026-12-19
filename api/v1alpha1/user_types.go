@@ -202,6 +202,13 @@ type UserStatus struct {
 	// +kubebuilder:validation:MaxItems=10
 	RenewalHistory []RenewalAttempt `json:"renewalHistory,omitempty"`
 
+	// RenewalBackoff is set while certificate rotation waits after renewal
+	// requests that were denied or failed. No new request is made before
+	// NextAttemptAt. Cleared by a completed rotation, when no rotation is due
+	// any more, or by a change to the spec.
+	// +optional
+	RenewalBackoff *RenewalBackoff `json:"renewalBackoff,omitempty"`
+
 	// BootstrapPhase is the state of the self-service kubeconfig bootstrap
 	// flow. Empty until the bootstrap controller sets it.
 	// +optional
@@ -228,6 +235,21 @@ type RenewalAttempt struct {
 	// CSRName is the name of the CSR created for this renewal
 	// +optional
 	CSRName string `json:"csrName,omitempty"`
+}
+
+// RenewalBackoff records consecutive renewal requests that were denied or
+// failed, and when the next one may be made.
+type RenewalBackoff struct {
+	// FailedAttempts counts consecutive renewal requests that were denied or failed.
+	// +kubebuilder:validation:Minimum=1
+	FailedAttempts int32 `json:"failedAttempts"`
+
+	// NextAttemptAt is the earliest time a new renewal request is made.
+	NextAttemptAt metav1.Time `json:"nextAttemptAt"`
+
+	// ObservedGeneration is the User generation the last failure was seen at.
+	// A spec change ends the wait.
+	ObservedGeneration int64 `json:"observedGeneration"`
 }
 
 //

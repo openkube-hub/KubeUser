@@ -134,6 +134,16 @@ for those releases are on the
   approved. See #146.
 
 ### Fixed
+- **A denied or failed renewal CSR no longer stalls rotation for 24 hours.**
+  The rotation kept the key of the request and resumed the same denied CSR on
+  every pass until the key aged out; a CSR the signer marked `Failed` waited
+  for a certificate that never came. Such a CSR now ends the attempt: the key
+  is dropped, the CSR deleted, and the next attempt uses a new key and a new
+  CSR after a backoff of 1 minute, doubling to at most 1 hour, recorded in
+  the new optional `status.renewalBackoff`. A completed rotation, a spec
+  change, or no rotation being due clears it. When no rotation is due, a key
+  left by a failed attempt is now dropped and a stale `status.rotationStep`
+  cleared whatever the phase, so a later rotation always starts with a new key.
 - **A signer that caps certificate lifetimes no longer causes an endless
   rotation loop.** When the signer issued a certificate shorter than
   `spec.auth.ttl` (for example `kube-controller-manager

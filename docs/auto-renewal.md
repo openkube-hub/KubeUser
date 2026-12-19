@@ -254,6 +254,7 @@ Invalid `renewBefore` values are rejected with clear error messages:
 - **CSR Creation Failures**: Retries with rotation-specific intervals
 - **Approval Failures**: Validates CSR security before auto-approval
 - **Certificate Unavailable**: Continues monitoring until available
+- **Denied or Failed CSR**: Ends the attempt. The key is dropped and the CSR deleted, and the next attempt uses a new key and a new CSR. It waits 1 minute after the first such failure, doubling with each consecutive one up to 1 hour. `status.renewalBackoff` shows the count and `nextAttemptAt`; the phase stays `Error` meanwhile. A completed rotation, a change to the User spec, or no rotation being due clears it
 - **Secret Update Failures**: The single kubeconfig write either applies fully or not at all; the previous credential stays in place and the flip is retried on the next reconcile
 - **Network Issues**: Uses controller-runtime's built-in retry logic
 

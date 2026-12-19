@@ -1292,3 +1292,149 @@ func TestRotation_PlantedKeysNeverReachCSROrKubeconfig(t *testing.T) {
 		}
 	}
 }
+
+// finishCSR sets a terminal condition on the stored renewal CSR, as a denying
+// admin or a failing signer would.
+func finishCSR(t *testing.T, cli client.Client, finish func(*certv1.CertificateSigningRequest)) {
+	t.Helper()
+	csr := getCSR(t, cli, renewalCSRName)
+	if csr == nil {
+		t.Fatalf("%s does not exist", renewalCSRName)
+	}
+	finish(csr)
+	if err := cli.Status().Update(context.Background(), csr); err != nil {
+		t.Fatalf("finish CSR: %v", err)
+	}
+}
+
+func denyCSR(csr *certv1.CertificateSigningRequest) {
+	csr.Status.Conditions = []certv1.CertificateSigningRequestCondition{{
+		Type: certv1.CertificateDenied, Status: corev1.ConditionTrue, Reason: "AdminDenied", Message: "not allowed",
+	}}
+}
+
+// TestRotation_FinishedCSRStartsOver guards that a renewal CSR the cluster
+// denied, or one its signer marked Failed, ends the rotation attempt. Before
+// the fix the key stayed in memory, the request still matched it and was
+// reused, and every pass failed on the same request until the key aged out
+// after keystore.MaxKeyAge (24h); a Failed request even waited for a
+// certificate that would never come. The test fails if the attempt keeps its
+// key or its request, if a new request is made before the backoff ends, or if
+// the next rotation asks for a certificate for the old key.
+func TestRotation_FinishedCSRStartsOver(t *testing.T) {
+	cases := []struct {
+		name   string
+		finish func(csr *certv1.CertificateSigningRequest)
+	}{
+		{name: "denied before approval", finish: denyCSR},
+		{
+			name: "failed by the signer after approval",
+			finish: func(csr *certv1.CertificateSigningRequest) {
+				csr.Status.Conditions = append(csr.Status.Conditions, certv1.CertificateSigningRequestCondition{
+					Type: certv1.CertificateFailed, Status: corev1.ConditionTrue, Reason: "SignerError", Message: "signing failed",
+				})
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("KUBEUSER_NAMESPACE", "kubeuser")
+			log := &callLog{}
+			cli := newFlipClient(t, log.funcs(), seedOldKubeconfig())
+			rm := newRotationTestManager(cli)
+			user := flipUser()
+
+			first := startAndRequest(t, rm, cli, user)
+			finishCSR(t, cli, tc.finish)
+
+			if _, _, err := rm.RotateUserCertificate(context.Background(), user, time.Hour); err == nil {
+				t.Error("a pass over a finished CSR reported no error, the failure would not be visible in status")
+			}
+			if rm.keys.Len() != 0 {
+				t.Errorf("rotation store holds %d keys after the CSR finished, want 0: the next pass would resume a request that can never be signed", rm.keys.Len())
+			}
+			if getCSR(t, cli, renewalCSRName) != nil {
+				t.Errorf("%s still exists after it finished, the next pass would reuse it", renewalCSRName)
+			}
+			if user.Status.RotationStep != "" {
+				t.Errorf("RotationStep = %q after the attempt ended, want empty", user.Status.RotationStep)
+			}
+			backoff := user.Status.RenewalBackoff
+			if backoff == nil || backoff.FailedAttempts != 1 {
+				t.Fatalf("RenewalBackoff = %+v after the first finished CSR, want 1 failed attempt", backoff)
+			}
+
+			// Passes during the backoff make no key and no request.
+			creates := log.count("create", "CSR", renewalCSRName)
+			result := rotatePass(t, rm, user)
+			if result == nil || result.RequeueAfter <= 0 || result.RequeueAfter > renewalBackoffBase {
+				t.Errorf("pass during the backoff result = %+v, want a requeue when the backoff ends", result)
+			}
+			if rm.keys.Len() != 0 || log.count("create", "CSR", renewalCSRName) != creates {
+				t.Fatal("a pass during the backoff started a new attempt: a request that is denied every time would turn into a stream of keys and CSRs")
+			}
+			if user.Status.Phase != authv1alpha1.PhaseError {
+				t.Errorf("Phase during the backoff = %q, want Error", user.Status.Phase)
+			}
+
+			// The backoff ends.
+			backoff.NextAttemptAt = metav1.NewTime(time.Now().Add(-time.Second))
+			second := startAndRequest(t, rm, cli, user)
+			if second.Equal(first) {
+				t.Fatal("the rotation after a finished CSR requested a certificate for the old key, want a new key")
+			}
+			signedCert := signRenewalCSR(t, cli)
+			if result := rotatePass(t, rm, user); result != nil {
+				t.Fatalf("flip pass result = %+v, want none: the rotation should be complete", result)
+			}
+			assertRotatedTo(t, cli, second, signedCert)
+			if user.Status.RenewalBackoff != nil {
+				t.Errorf("RenewalBackoff = %+v after a completed rotation, want nil", user.Status.RenewalBackoff)
+			}
+		})
+	}
+}
+
+// TestRotation_RenewalBackoffGrows guards that the wait after consecutive
+// denied requests grows and is capped, so a request that is denied every time
+// settles at one attempt per renewalBackoffMax.
+func TestRotation_RenewalBackoffGrows(t *testing.T) {
+	// NextAttemptAt is stored at second precision.
+	now := time.Now().Truncate(time.Second)
+	var backoff *authv1alpha1.RenewalBackoff
+	for i, want := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, time.Hour, time.Hour} {
+		backoff = nextRenewalBackoff(backoff, 3, now)
+		if backoff.FailedAttempts != int32(i+1) {
+			t.Fatalf("failure %d: FailedAttempts = %d", i+1, backoff.FailedAttempts)
+		}
+		if got := backoff.NextAttemptAt.Sub(now).Round(time.Second); got != want {
+			t.Errorf("failure %d: wait = %v, want %v", i+1, got, want)
+		}
+	}
+	if fresh := nextRenewalBackoff(backoff, 4, now); fresh.FailedAttempts != 1 || fresh.ObservedGeneration != 4 {
+		t.Errorf("after a spec change the backoff = %+v, want a count that starts again at 1", fresh)
+	}
+}
+
+// TestRotation_SpecChangeEndsRenewalBackoff guards that an operator can end
+// the wait by changing the User, for example after fixing the policy that
+// denied the request.
+func TestRotation_SpecChangeEndsRenewalBackoff(t *testing.T) {
+	t.Setenv("KUBEUSER_NAMESPACE", "kubeuser")
+	cli := newFlipClient(t, interceptor.Funcs{}, seedOldKubeconfig())
+	rm := newRotationTestManager(cli)
+	user := flipUser()
+	user.Generation = 2
+	user.Status.RenewalBackoff = &authv1alpha1.RenewalBackoff{
+		FailedAttempts:     5,
+		NextAttemptAt:      metav1.NewTime(time.Now().Add(time.Hour)),
+		ObservedGeneration: 1,
+	}
+
+	if result := rotatePass(t, rm, user); result == nil || !result.Requeue {
+		t.Fatalf("result = %+v, want a rotation that starts right away: the spec changed since the last failure", result)
+	}
+	if user.Status.RenewalBackoff != nil {
+		t.Errorf("RenewalBackoff = %+v after a spec change, want nil", user.Status.RenewalBackoff)
+	}
+}

@@ -63,19 +63,25 @@ func NewX509Provider(c client.Client, eventRecorder record.EventRecorder, signer
 // the rotation is gone, the reason for it went away (the TTL was changed back,
 // auto-renewal was switched off), or the rotation already completed and its
 // final status write was lost. The key of the unfinished attempt, if this
-// process holds one, is dropped, and the phase is handed back to the normal
-// status calculation. If a gate opens again, the rotation starts over with a
-// new key. It reports whether the status was changed.
+// process holds one, is dropped whatever the phase: an attempt that failed
+// left the phase at Error, which the status calculation has already turned
+// back into Active. A leftover rotation step and renewal backoff are cleared
+// and a Renewing phase is handed back to the normal status calculation. If a
+// gate opens again, the rotation starts over with a new key. It reports
+// whether the status was changed.
 func (p *X509Provider) abandonStaleRotation(ctx context.Context, user *authv1alpha1.User) bool {
-	if user.Status.Phase != authv1alpha1.PhaseRenewing {
+	p.rotationManager.ForgetKey(user.UID)
+	if user.Status.Phase != authv1alpha1.PhaseRenewing && user.Status.RotationStep == "" && user.Status.RenewalBackoff == nil {
 		return false
 	}
-	logf.FromContext(ctx).Info("No rotation is due for a User in the Renewing phase, clearing the stale rotation state",
-		"user", user.Name, "rotationStep", user.Status.RotationStep)
-	p.rotationManager.ForgetKey(user.UID)
-	user.Status.Phase = authv1alpha1.PhaseActive
+	logf.FromContext(ctx).Info("No rotation is due, clearing the stale rotation state",
+		"user", user.Name, "phase", user.Status.Phase, "rotationStep", user.Status.RotationStep)
 	user.Status.RotationStep = ""
-	user.Status.Message = "No certificate rotation in progress"
+	user.Status.RenewalBackoff = nil
+	if user.Status.Phase == authv1alpha1.PhaseRenewing {
+		user.Status.Phase = authv1alpha1.PhaseActive
+		user.Status.Message = "No certificate rotation in progress"
+	}
 	return true
 }
 

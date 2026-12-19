@@ -776,3 +776,60 @@ func TestX509Provider_TTLGateComparesRequestedTTL(t *testing.T) {
 		})
 	}
 }
+
+// TestX509Provider_ClosedGateDropsKeyOfFailedRotation guards that closing the
+// gates ends a rotation whose last pass failed. Such a rotation is left with
+// Phase Error, which the status calculation turns back into Active before
+// Ensure runs, so the phase no longer says a rotation is in flight. Before the
+// fix only a Renewing phase made abandonStaleRotation act: the key stayed in
+// memory, the stale rotationStep stayed in status, and when a gate opened
+// again the rotation resumed on the request of the old key instead of
+// starting over. A renewal backoff left by the failed attempt is cleared too.
+func TestX509Provider_ClosedGateDropsKeyOfFailedRotation(t *testing.T) {
+	for _, phase := range []authv1alpha1.UserPhase{authv1alpha1.PhaseError, authv1alpha1.PhaseActive} {
+		t.Run(string(phase), func(t *testing.T) {
+			user, kubeconfig := issuedUserWithKubeconfig(t, true)
+			cli := newKeyTestClient(t, &createLog{}, kubeconfig)
+			recorder := record.NewFakeRecorder(100)
+			provider := NewX509Provider(cli, recorder, "", "", nil)
+			setAutoRenew := func(on bool) { user.Spec.Auth.AutoRenew = &on }
+
+			ensureOK(t, provider, user, "start pass")
+			ensureOK(t, provider, user, "request pass")
+			oldKey := csrPublicKey(t, cli, renewalCSRName)
+			if oldKey == nil {
+				t.Fatal("request pass created no rotation CSR")
+			}
+			countRotationStarts(recorder)
+
+			// The attempt failed and the status calculation ran.
+			user.Status.Phase = phase
+			user.Status.RenewalBackoff = &authv1alpha1.RenewalBackoff{
+				FailedAttempts: 1, NextAttemptAt: metav1.NewTime(time.Now().Add(time.Hour)), ObservedGeneration: user.Generation,
+			}
+
+			setAutoRenew(false)
+			statusChanged, _, err := provider.Ensure(context.Background(), user)
+			if err != nil {
+				t.Fatalf("closed-gate pass: Ensure: %v", err)
+			}
+			if !statusChanged || user.Status.RotationStep != "" {
+				t.Errorf("closed-gate pass: statusChanged = %v, RotationStep = %q, want the stale rotation step cleared and reported",
+					statusChanged, user.Status.RotationStep)
+			}
+			if user.Status.RenewalBackoff != nil {
+				t.Errorf("closed-gate pass: RenewalBackoff = %+v, want nil: a later rotation must not wait on a failure from the abandoned one", user.Status.RenewalBackoff)
+			}
+
+			setAutoRenew(true)
+			ensureOK(t, provider, user, "reopened start pass")
+			if got := countRotationStarts(recorder); got != 1 {
+				t.Fatalf("reopened gate: RotationStarted events = %d, want 1: the rotation key outlived the closed gate and the old attempt was resumed", got)
+			}
+			ensureOK(t, provider, user, "reopened request pass")
+			if newKey := csrPublicKey(t, cli, renewalCSRName); newKey == nil || bytes.Equal(newKey, oldKey) {
+				t.Error("reopened gate: the rotation CSR does not request a certificate for a new key")
+			}
+		})
+	}
+}
