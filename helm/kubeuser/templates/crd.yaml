@@ -305,6 +305,35 @@ spec:
                 - Expired
                 - Error
                 type: string
+              renewalBackoff:
+                description: |-
+                  RenewalBackoff is set while certificate rotation waits after renewal
+                  requests that were denied or failed. No new request is made before
+                  NextAttemptAt. Cleared by a completed rotation, when no rotation is due
+                  any more, or by a change to the spec.
+                properties:
+                  failedAttempts:
+                    description: FailedAttempts counts consecutive renewal requests
+                      that were denied or failed.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  nextAttemptAt:
+                    description: NextAttemptAt is the earliest time a new renewal
+                      request is made.
+                    format: date-time
+                    type: string
+                  observedGeneration:
+                    description: |-
+                      ObservedGeneration is the User generation the last failure was seen at.
+                      A spec change ends the wait.
+                    format: int64
+                    type: integer
+                required:
+                - failedAttempts
+                - nextAttemptAt
+                - observedGeneration
+                type: object
               renewalHistory:
                 description: |-
                   RenewalHistory tracks recent renewal attempts for observability.

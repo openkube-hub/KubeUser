@@ -51,6 +51,16 @@ const (
 // UserStatus.RenewalHistory.
 const maxRenewalHistory = 10
 
+// After a renewal request is denied or failed, the next one waits
+// renewalBackoffBase, doubling with each consecutive failure up to
+// renewalBackoffMax. The wait is kept in status rather than left to the
+// workqueue, whose per-item backoff is reset by any RequeueAfter and lost on a
+// restart or leader change.
+const (
+	renewalBackoffBase = time.Minute
+	renewalBackoffMax  = time.Hour
+)
+
 // RotationManager handles atomic certificate rotation with forward secrecy
 type RotationManager struct {
 	client        client.Client
@@ -86,7 +96,8 @@ func NewRotationManager(k8sClient client.Client, eventRecorder record.EventRecor
 }
 
 // ForgetKey drops the in-memory key of a rotation in progress for the User
-// with this UID, if any. Called when the User is deleted.
+// with this UID, if any. Called when the User is deleted and when no rotation
+// gate is open.
 func (rm *RotationManager) ForgetKey(uid types.UID) {
 	rm.keys.Forget(uid)
 }
@@ -127,19 +138,39 @@ func (rm *RotationManager) RotateUserCertificate(ctx context.Context, user *auth
 		logger.Error(err, "Failed to delete a secret at a reserved key-secret name", "user", username)
 	}
 
+	// No attempt is in flight while the backoff runs: the attempt that set it
+	// dropped its key. Holding here keeps a request that is denied or fails
+	// every time from turning into a stream of new keys and CSRs.
+	statusChanged := false
+	if backoff := user.Status.RenewalBackoff; backoff != nil {
+		if backoff.ObservedGeneration != user.Generation {
+			user.Status.RenewalBackoff = nil
+			statusChanged = true
+		} else if wait := time.Until(backoff.NextAttemptAt.Time); wait > 0 {
+			logger.Info("Renewal backoff active, not starting a rotation", "user", username,
+				"failedAttempts", backoff.FailedAttempts, "nextAttemptAt", backoff.NextAttemptAt)
+			if user.Status.Phase != authv1alpha1.PhaseExpired {
+				user.Status.Phase = authv1alpha1.PhaseError
+			}
+			user.Status.RotationStep = ""
+			user.Status.Message = fmt.Sprintf("Certificate renewal paused after %d denied or failed request(s), next attempt at %s",
+				backoff.FailedAttempts, backoff.NextAttemptAt.UTC().Format(time.RFC3339))
+			return true, &ctrl.Result{RequeueAfter: wait}, nil
+		}
+	}
+
 	keyPEM, fresh, err := rm.keys.Acquire(user.UID)
 	if err != nil {
 		if rm.metrics != nil {
 			rm.metrics.RecordRotationError(user.Namespace, username, "key_generation")
 		}
-		return false, nil, fmt.Errorf("failed to obtain a private key for rotation: %w", err)
+		return statusChanged, nil, fmt.Errorf("failed to obtain a private key for rotation: %w", err)
 	}
 	if fresh {
 		rm.startRotation(ctx, user)
 		return true, &ctrl.Result{Requeue: true}, nil
 	}
 
-	statusChanged := false
 	if user.Status.Phase != authv1alpha1.PhaseRenewing {
 		logger.Info("Rotation key held in memory, forcing Phase to Renewing")
 		user.Status.Phase = authv1alpha1.PhaseRenewing
@@ -179,6 +210,33 @@ func (rm *RotationManager) continueRotation(ctx context.Context, user *authv1alp
 	if err != nil {
 		rm.eventRecorder.Event(user, "Warning", "CSRCreationFailed", fmt.Sprintf("Failed to ensure CSR %s: %v", csrName, err))
 		return statusChanged, nil, fmt.Errorf("failed to ensure CSR exists: %w", err)
+	}
+
+	// A denied or failed request never yields a certificate. The attempt ends
+	// here: the key is dropped and the request removed, so the next attempt
+	// starts over with a new key instead of resuming this request. It waits
+	// for the backoff first.
+	if cond := finishedCSRCondition(csr); cond != nil {
+		rm.keys.Forget(user.UID)
+		if delErr := helpers.DeleteCSRExact(ctx, rm.client, csr); delErr != nil {
+			logger.Error(delErr, "Failed to delete finished CSR, the next attempt replaces it", "csrName", csrName)
+		}
+		backoff := nextRenewalBackoff(user.Status.RenewalBackoff, user.Generation, time.Now())
+		user.Status.RenewalBackoff = backoff
+		user.Status.RotationStep = ""
+		next := backoff.NextAttemptAt.UTC().Format(time.RFC3339)
+		rm.recordUniqueAttempt(user, authv1alpha1.RenewalAttempt{
+			Timestamp: metav1.Now(),
+			Success:   false,
+			Message:   fmt.Sprintf("CSR %s: %s", cond.Type, cond.Message),
+			CSRName:   csrName,
+		})
+		rm.eventRecorder.Event(user, "Warning", "CSRApprovalFailed",
+			fmt.Sprintf("CSR %s is %s (%s), the next rotation starts at %s with a new key", csrName, cond.Type, cond.Message, next))
+		if rm.metrics != nil {
+			rm.metrics.RecordRotationError(user.Namespace, username, "csr_approval")
+		}
+		return true, nil, fmt.Errorf("CSR %s is %s: %s; next attempt at %s", csrName, cond.Type, cond.Message, next)
 	}
 
 	// Update rotation step based on current state
@@ -379,6 +437,37 @@ func (rm *RotationManager) ensureCSRExists(ctx context.Context, user *authv1alph
 
 	logger.Info("Created new CSR", "csrName", csrName)
 	return newCSR, nil
+}
+
+// finishedCSRCondition returns the Denied or Failed condition of csr, or nil
+// while the request can still be approved or signed.
+func finishedCSRCondition(csr *certv1.CertificateSigningRequest) *certv1.CertificateSigningRequestCondition {
+	for i := range csr.Status.Conditions {
+		cond := &csr.Status.Conditions[i]
+		if (cond.Type == certv1.CertificateDenied || cond.Type == certv1.CertificateFailed) && cond.Status == corev1.ConditionTrue {
+			return cond
+		}
+	}
+	return nil
+}
+
+// nextRenewalBackoff returns the backoff after one more denied or failed
+// renewal request. Failures recorded at another generation do not count.
+func nextRenewalBackoff(prev *authv1alpha1.RenewalBackoff, generation int64, now time.Time) *authv1alpha1.RenewalBackoff {
+	attempts := int32(1)
+	if prev != nil && prev.ObservedGeneration == generation {
+		attempts = prev.FailedAttempts + 1
+	}
+	delay := renewalBackoffBase
+	for i := int32(1); i < attempts && delay < renewalBackoffMax; i++ {
+		delay *= 2
+	}
+	delay = min(delay, renewalBackoffMax)
+	return &authv1alpha1.RenewalBackoff{
+		FailedAttempts:     attempts,
+		NextAttemptAt:      metav1.NewTime(now.Add(delay)).Rfc3339Copy(),
+		ObservedGeneration: generation,
+	}
 }
 
 // ensureCSRApproved approves the CSR if not already approved
@@ -620,6 +709,11 @@ func (rm *RotationManager) updateUserStatusAfterRotation(user *authv1alpha1.User
 
 	if user.Status.RotationStep != "" {
 		user.Status.RotationStep = ""
+		changed = true
+	}
+
+	if user.Status.RenewalBackoff != nil {
+		user.Status.RenewalBackoff = nil
 		changed = true
 	}
 
