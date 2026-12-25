@@ -89,6 +89,7 @@ jobs:
 
     permissions:
       contents: write   # create GitHub Releases and push to gh-pages
+      id-token: write   # request OIDC token for cosign keyless signing of the chart
 
     steps:
       - name: Checkout code
@@ -176,6 +177,28 @@ jobs:
           CR_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
           # CR_SIGN / CR_KEY / CR_KEYRING / CR_PASSPHRASE_FILE come from the
           # previous step; cr (via viper) reads them with the CR_ prefix.
+
+      # The .prov file from `helm package --sign` covers `helm pull --verify`.
+      # A cosign bundle next to it lets users verify the tarball without a PGP
+      # keyring, and is the signature format the OpenSSF Signed-Releases check
+      # recognises (.prov is not on its list).
+      - name: Install cosign
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+        with:
+          cosign-release: v2.4.1
+
+      - name: Sign chart with cosign (keyless OIDC)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CHART=".cr-release-packages/kubeuser-${VERSION}.tgz"
+          if [[ ! -f "$CHART" ]]; then
+            echo "No chart packaged in this run (skip_existing); nothing to sign."
+            exit 0
+          fi
+          cosign sign-blob --yes --bundle "$CHART.sigstore.json" "$CHART"
+          gh release upload "kubeuser-${VERSION}" "$CHART.sigstore.json" \
+            --clobber --repo "${{ github.repository }}"
 
       # Publish the ASCII-armored public key alongside the index so users have
       # a stable URL for `gpg --import` before running `helm pull --verify`.
