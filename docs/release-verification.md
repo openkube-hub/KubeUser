@@ -53,6 +53,22 @@ helm pull kubeuser/kubeuser \
 provenance file `kubeuser-<version>.tgz.prov`, then validates the PGP
 signature in the provenance file against the keyring.
 
+The chart tarball also carries a cosign keyless bundle,
+`kubeuser-<version>.tgz.sigstore.json`, on its GitHub release
+(`kubeuser-<version>`). It verifies without a PGP keyring:
+
+```bash
+gh release download kubeuser-<version> -R openkube-hub/KubeUser \
+  -p 'kubeuser-<version>.tgz*'
+cosign verify-blob \
+  --bundle kubeuser-<version>.tgz.sigstore.json \
+  --certificate-identity-regexp "^https://github.com/openkube-hub/KubeUser/\.github/workflows/release\.yml@refs/tags/v.*$" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  kubeuser-<version>.tgz
+```
+
+Chart releases up to 0.2.0 have only the `.prov` file.
+
 Artifact Hub renders the **Signed** badge automatically based on the
 `artifacthub.io/signKey` annotation in `Chart.yaml`.
 
