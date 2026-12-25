@@ -1,7 +1,7 @@
 # Build the manager binary.
 # Pin the builder to the runner's native arch ($BUILDPLATFORM) and let Go
 # cross-compile to $TARGETARCH — avoids QEMU emulation on multi-arch builds.
-FROM --platform=$BUILDPLATFORM golang:1.26@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
