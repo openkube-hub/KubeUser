@@ -57,9 +57,15 @@ fmt: ## Run go fmt against code.
 vet: ## Run go vet against code.
 	go vet ./...
 
+# Unit and envtest packages. -coverpkg credits code in every package, not only the one whose tests ran it.
+TEST_PKGS = $(shell go list ./... | grep -v -e /e2e -e /test/utils)
+COVER_PKGS = $(shell go list ./... | grep -v -e /e2e -e /test/utils | paste -sd, -)
+
 .PHONY: test
 test: manifests generate fmt vet setup-envtest ## Run tests.
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $(TEST_PKGS) -coverpkg=$(COVER_PKGS) -coverprofile cover.out
+	@# Generated deepcopy code and the main wiring are not unit-tested; keep them out of the coverage report.
+	@grep -v -e 'zz_generated' -e '/cmd/main.go' cover.out > cover.out.tmp && mv cover.out.tmp cover.out
 
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
 # The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.

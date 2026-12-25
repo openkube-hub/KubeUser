@@ -179,8 +179,8 @@ Tests use [`envtest`](https://pkg.go.dev/sigs.k8s.io/controller-runtime/pkg/envt
 — a local API server. No real cluster is required.
 
 ```bash
-make test                                              # Run all tests
-go test ./... -coverprofile=coverage.out              # With coverage
+make test                                              # Run all tests, writes cover.out
+go tool cover -func=cover.out | tail -1                # Total coverage (same profile Coveralls gets)
 go test -run TestFunctionName ./internal/controller/... # Single test
 ```
 
