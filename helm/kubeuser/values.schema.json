@@ -1,0 +1,401 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "kubeuser chart values",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "nameOverride": {
+      "description": "Override the name of the chart.",
+      "type": "string"
+    },
+    "fullnameOverride": {
+      "description": "Override the full name of the chart.",
+      "type": "string"
+    },
+    "global": {
+      "description": "Global settings, shared with parent charts.",
+      "type": "object",
+      "properties": {
+        "nameSuffix": {
+          "description": "Common suffix for resource names. Not read by any template.",
+          "type": "string"
+        }
+      }
+    },
+    "image": {
+      "description": "Controller image.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {
+          "description": "Image repository.",
+          "type": "string"
+        },
+        "pullPolicy": {
+          "description": "Image pull policy.",
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"]
+        },
+        "tag": {
+          "description": "Image tag. Falls back to the chart appVersion when empty.",
+          "type": "string"
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "description": "Image pull secrets, as a list of LocalObjectReference.",
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "serviceAccount": {
+      "description": "Service account for the controller.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "description": "Create the service account.",
+          "type": "boolean"
+        },
+        "annotations": {
+          "description": "Annotations on the service account.",
+          "type": "object"
+        },
+        "name": {
+          "description": "Service account name. Defaults to the full name when create is true, otherwise to \"default\".",
+          "type": "string"
+        }
+      }
+    },
+    "podAnnotations": {
+      "description": "Annotations on the controller pod.",
+      "type": "object"
+    },
+    "podLabels": {
+      "description": "Labels on the controller Deployment and pod.",
+      "type": "object"
+    },
+    "podSecurityContext": {
+      "description": "Pod security context (Kubernetes PodSecurityContext).",
+      "type": "object"
+    },
+    "securityContext": {
+      "description": "Container security context (Kubernetes SecurityContext).",
+      "type": "object"
+    },
+    "replicaCount": {
+      "description": "Number of controller replicas. Leader election picks one active reconciler; every replica serves the webhooks.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "podDisruptionBudget": {
+      "description": "PodDisruptionBudget for the controller pod that serves the webhooks. Set only one of minAvailable / maxUnavailable.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Create the PodDisruptionBudget.",
+          "type": "boolean"
+        },
+        "minAvailable": {
+          "description": "Minimum available pods, as a number or a percentage.",
+          "type": ["integer", "string", "null"]
+        },
+        "maxUnavailable": {
+          "description": "Maximum unavailable pods, as a number or a percentage.",
+          "type": ["integer", "string", "null"]
+        }
+      }
+    },
+    "terminationGracePeriodSeconds": {
+      "description": "kubelet's SIGTERM to SIGKILL window. Must exceed manager.gracefulShutdownTimeoutSeconds by at least 5s.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "resources": {
+      "description": "Container resource limits and requests (Kubernetes ResourceRequirements).",
+      "type": "object"
+    },
+    "livenessProbe": {
+      "description": "Container liveness probe (Kubernetes Probe).",
+      "type": "object"
+    },
+    "readinessProbe": {
+      "description": "Container readiness probe (Kubernetes Probe).",
+      "type": "object"
+    },
+    "nodeSelector": {
+      "description": "Node selector for the controller pod.",
+      "type": "object"
+    },
+    "tolerations": {
+      "description": "Tolerations for the controller pod.",
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "affinity": {
+      "description": "Affinity rules for the controller pod (Kubernetes Affinity).",
+      "type": "object"
+    },
+    "manager": {
+      "description": "Controller manager settings.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "description": "Arguments passed to /manager.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "gracefulShutdownTimeoutSeconds": {
+          "description": "Time the manager waits for in-flight reconciles on SIGTERM (KUBEUSER_GRACEFUL_SHUTDOWN_TIMEOUT). Must be less than terminationGracePeriodSeconds.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "webhook": {
+      "description": "Admission webhooks and their serving certificate.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Render the webhook Issuer, Certificate, Service and webhook configurations.",
+          "type": "boolean"
+        },
+        "certPath": {
+          "description": "Mount path of the webhook serving certificate.",
+          "type": "string"
+        },
+        "failurePolicy": {
+          "description": "Removed. Rendering fails when this key is set; use webhook.mutating.failurePolicy and webhook.validating.failurePolicy."
+        },
+        "mutating": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "failurePolicy": {
+              "description": "Mutating webhook failure policy. Ignore is the safe default: the controller re-applies the same defaults on every reconcile.",
+              "type": "string",
+              "enum": ["Ignore", "Fail"]
+            }
+          }
+        },
+        "validating": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "failurePolicy": {
+              "description": "Validating webhook failure policy. Fail is the safe default: the validating webhook is the only enforcement point for several User invariants.",
+              "type": "string",
+              "enum": ["Ignore", "Fail"]
+            }
+          }
+        },
+        "certManager": {
+          "description": "cert-manager settings for the webhook serving certificate.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "duration": {
+              "description": "Certificate lifetime, for example 8760h.",
+              "type": "string"
+            },
+            "renewBefore": {
+              "description": "Renew this long before expiry, for example 2160h.",
+              "type": "string"
+            }
+          }
+        },
+        "service": {
+          "description": "Webhook Service.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "description": "Service type.",
+              "type": "string",
+              "enum": ["ClusterIP", "NodePort", "LoadBalancer", "ExternalName"]
+            },
+            "port": {
+              "description": "Service port.",
+              "type": "integer"
+            },
+            "targetPort": {
+              "description": "Target port on the controller pod.",
+              "type": ["integer", "string"]
+            }
+          }
+        }
+      }
+    },
+    "metrics": {
+      "description": "Prometheus metrics endpoint.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Expose a metrics Service and configure Prometheus integration.",
+          "type": "boolean"
+        },
+        "secure": {
+          "description": "Serve metrics over HTTPS with authn/authz filtering.",
+          "type": "boolean"
+        },
+        "service": {
+          "description": "Metrics Service.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "description": "Service type.",
+              "type": "string",
+              "enum": ["ClusterIP", "NodePort", "LoadBalancer", "ExternalName"]
+            },
+            "port": {
+              "description": "Metrics port: 8443 for HTTPS, 8080 for HTTP. Also used as the container port and bind address.",
+              "type": "integer"
+            }
+          }
+        },
+        "certManager": {
+          "description": "cert-manager TLS for the metrics endpoint.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Create a self-signed Issuer and Certificate for /metrics.",
+              "type": "boolean"
+            },
+            "duration": {
+              "description": "Certificate lifetime, for example 8760h.",
+              "type": "string"
+            },
+            "renewBefore": {
+              "description": "Renew this long before expiry, for example 720h.",
+              "type": "string"
+            }
+          }
+        },
+        "serviceMonitor": {
+          "description": "ServiceMonitor for the Prometheus Operator.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Create the ServiceMonitor. Needs the Prometheus Operator CRDs.",
+              "type": "boolean"
+            },
+            "namespace": {
+              "description": "Namespace of the ServiceMonitor. Defaults to the release namespace.",
+              "type": "string"
+            },
+            "interval": {
+              "description": "Scrape interval, for example 30s.",
+              "type": "string"
+            },
+            "scrapeTimeout": {
+              "description": "Scrape timeout, for example 10s.",
+              "type": "string"
+            },
+            "additionalLabels": {
+              "description": "Extra labels on the ServiceMonitor.",
+              "type": "object"
+            },
+            "prometheusServiceAccount": {
+              "description": "Prometheus ServiceAccount to bind to the metrics-reader ClusterRole. Set both name and namespace to enable.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "namespace": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "authDefaults": {
+      "description": "Defaults the mutating webhook writes into User specs that leave them unset.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ttl": {
+          "description": "Default certificate TTL (KUBEUSER_DEFAULT_TTL), for example 2160h.",
+          "type": "string"
+        },
+        "autoRenew": {
+          "description": "Default auto-renewal behavior (KUBEUSER_DEFAULT_AUTORENEW).",
+          "type": ["boolean", "string"]
+        }
+      }
+    },
+    "env": {
+      "description": "Extra environment variables for the controller container. KUBERNETES_API_SERVER is written into generated kubeconfigs and must be overridden with the URL users reach the API server on.",
+      "type": "object",
+      "properties": {
+        "KUBERNETES_API_SERVER": {
+          "description": "API server URL written into generated kubeconfigs.",
+          "type": "string"
+        },
+        "CLUSTER_DOMAIN": {
+          "description": "Kubernetes cluster domain.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": {
+        "type": ["string", "number", "boolean"]
+      }
+    },
+    "signerName": {
+      "description": "CSR signer name (KUBEUSER_SIGNER_NAME). Must issue client-auth certificates from a CA in the API server's --client-ca-file. Also add it to rbac.signerResourceNames.",
+      "type": "string"
+    },
+    "clusterName": {
+      "description": "Cluster and context name written into generated kubeconfigs (KUBEUSER_CLUSTER_NAME). Must be a DNS-1123 label.",
+      "type": "string"
+    },
+    "rbac": {
+      "description": "RBAC for the controller.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "description": "Create the ClusterRoles, Roles and bindings.",
+          "type": "boolean"
+        },
+        "signerResourceNames": {
+          "description": "Signer names the controller may approve CSRs for. Must include signerName.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "crds": {
+      "description": "User CRD.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "install": {
+          "description": "Install and upgrade the User CRD with the chart.",
+          "type": "boolean"
+        }
+      }
+    },
+    "commonLabels": {
+      "description": "Labels added to every object the chart renders.",
+      "type": "object"
+    }
+  }
+}

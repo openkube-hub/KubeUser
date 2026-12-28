@@ -134,9 +134,12 @@ manager:
 webhook:
   enabled: true
   certPath: /tmp/k8s-webhook-server/serving-certs
-  # Production: Fail (block requests if webhook fails)
-  # Development: Ignore (allow requests if webhook fails)
-  failurePolicy: Fail
+  # Keep these defaults: the mutating webhook only writes defaults the
+  # controller re-applies, the validating webhook enforces User invariants.
+  mutating:
+    failurePolicy: Ignore
+  validating:
+    failurePolicy: Fail
   certManager:
     duration: 8760h    # 1 year
     renewBefore: 2160h # 90 days
