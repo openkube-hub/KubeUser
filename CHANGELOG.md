@@ -70,6 +70,15 @@ for those releases are on the
   an error. Nothing writes the status fields in this release, so today only
   the address can be lost.
 
+- **The Helm chart now checks values against `values.schema.json`.** An
+  unknown key at the top level or inside a chart-owned block (`image`,
+  `serviceAccount`, `podDisruptionBudget`, `manager`, `webhook`, `metrics`,
+  `authDefaults`, `rbac`, `crds`), or a value of the wrong type, now fails
+  `helm install` / `helm upgrade` instead of being ignored. Kubernetes objects
+  passed through (`resources`, probes, `affinity`, `tolerations`,
+  `nodeSelector`, security contexts, labels and annotations) and `env` are not
+  restricted. Run `helm template` with your values file before upgrading.
+
 ### Security
 - **A planted key Secret can no longer supply the private key of a user's
   certificate.** A caller with `create` on Secrets in the operator namespace
@@ -94,6 +103,13 @@ for those releases are on the
   User with one of a different name. See #146.
 
 ### Added
+- **`values.schema.json` for the Helm chart.** Artifact Hub shows the values
+  reference, and Helm rejects misspelled keys, wrong types and values outside
+  the allowed set (`image.pullPolicy`, the webhook failure policies, Service
+  types). A new `helm` job in the Lint workflow runs `hack/test-helm-chart.sh`
+  on pull requests, which lints and renders the chart, including
+  `values-example.yaml` (it set the removed `webhook.failurePolicy` key and no
+  longer rendered), and checks that invalid values are rejected. See #172.
 - **`spec.email`, `status.bootstrapPhase` and
   `status.bootstrapTokenExpiresAt`** prepare the `User` API for the
   self-service kubeconfig bootstrap (#111). Nothing reads or writes them yet,
