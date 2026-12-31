@@ -40,11 +40,11 @@ KubeUser 是一个 Kubernetes Operator,以声明式方式管理用户、客户�
 ```bash
 # 1. 安装 cert-manager(Webhook TLS 所需)
 kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.19.6/cert-manager.yaml
-kubectl wait --for=condition=ready pod -l app=cert-manager -n cert-manager --timeout=60s
+kubectl wait --for=condition=Available deployment --all -n cert-manager --timeout=120s
 
 # 2. 安装 KubeUser(使用当前 kubeconfig 中的 API server 地址)
 helm repo add kubeuser https://openkube-hub.github.io/KubeUser
-helm install kubeuser kubeuser/kubeuser \
+helm install kubeuser kubeuser/kubeuser --wait \
   --namespace kubeuser --create-namespace \
   --set env.KUBERNETES_API_SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
 
@@ -61,7 +61,8 @@ spec:
     - existingClusterRole: view
 EOF
 
-# 4. 获取 kubeconfig 并使用
+# 4. 等待证书签发,然后获取 kubeconfig 并使用
+kubectl wait --for=jsonpath='{.status.expiryTime}' user/alice --timeout=120s
 kubectl get secret alice-kubeconfig -n kubeuser \
   -o jsonpath='{.data.config}' | base64 -d > alice.kubeconfig
 kubectl --kubeconfig alice.kubeconfig get pods -A

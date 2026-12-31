@@ -16,7 +16,7 @@ This page covers production installs. To try KubeUser in a few commands, use the
 
 ```bash
 kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.19.6/cert-manager.yaml
-kubectl wait --for=condition=ready pod -l app=cert-manager -n cert-manager --timeout=60s
+kubectl wait --for=condition=Available deployment --all -n cert-manager --timeout=120s
 ```
 
 cert-manager v1.20 and newer need Kubernetes v1.32 or newer. On v1.28 to v1.31 stay on
@@ -28,7 +28,7 @@ v1.19.x; see [Kubernetes versions](cluster-compatibility.md#kubernetes-versions)
 helm repo add kubeuser https://openkube-hub.github.io/KubeUser
 helm repo update
 
-helm upgrade --install kubeuser kubeuser/kubeuser \
+helm upgrade --install kubeuser kubeuser/kubeuser --wait \
   --namespace kubeuser --create-namespace \
   --version <version> \
   --set env.KUBERNETES_API_SERVER="https://<api-server-your-users-reach>:6443"
@@ -45,8 +45,10 @@ kubectl get certificates -n kubeuser
 - To check the chart signature before installing, see
   [Release verification](release-verification.md).
 
-Every chart value is described in the [chart README](../helm/kubeuser/README.md); the
-settings most installs change are in [Configuration](configuration.md).
+The settings most installs change are in [Configuration](configuration.md). The full
+list of chart values, with comments, is in
+[`values.yaml`](../helm/kubeuser/values.yaml); the [chart README](../helm/kubeuser/README.md)
+covers the main ones.
 
 ## Option 2: Kustomize
 
@@ -59,6 +61,12 @@ kubectl wait --for=condition=ready pod -l control-plane=controller-manager -n ku
 
 `config/default` creates the `kubeuser` namespace. Edit `KUBERNETES_API_SERVER` in
 `config/manager/manager.yaml` before applying, for the same reason as with Helm.
+
+> [!WARNING]
+> With Kustomize, cert-manager injects its CA only into the validating webhook. The
+> mutating webhook gets no CA bundle, and because it fails open, the TTL and
+> `autoRenew` defaults are not written into new Users. Prefer Helm, which injects the
+> CA into both webhooks.
 
 ## Local development
 
@@ -79,15 +87,17 @@ keep the defaults written into their spec when they were created.
 
 ## Uninstalling
 
-Delete your `User` resources first so the controller can remove their bindings and
-Secrets, then remove the release:
+**Delete every `User` before you uninstall, and wait until they are gone.** Each User
+carries a finalizer that only the controller removes. With the default
+`crds.install: true`, the CRD is part of the release, so `helm uninstall` removes the
+controller and the CRD together; any User still present keeps its finalizer, and the
+CRD can be left stuck in `Terminating`.
 
 ```bash
-kubectl delete users --all
+kubectl delete users --all --wait=true
+kubectl get users   # must print "No resources found"
 helm uninstall kubeuser --namespace kubeuser
 ```
 
-With the default `crds.install: true`, the CRD is part of the release, so
-`helm uninstall` also deletes the `users.auth.openkube.io` CRD and any User objects
-that are left. Certificates already issued stay valid until they expire; see
+Certificates already issued stay valid until they expire; see
 [Security model](architecture.md#security-model).

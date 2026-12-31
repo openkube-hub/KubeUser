@@ -57,11 +57,11 @@ On a cluster that passes the [preflight check](docs/cluster-compatibility.md#pre
 ```bash
 # 1. Install cert-manager (the webhooks use it for TLS)
 kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.19.6/cert-manager.yaml
-kubectl wait --for=condition=ready pod -l app=cert-manager -n cert-manager --timeout=60s
+kubectl wait --for=condition=Available deployment --all -n cert-manager --timeout=120s
 
 # 2. Install KubeUser, using the API server address from your current kubeconfig
 helm repo add kubeuser https://openkube-hub.github.io/KubeUser
-helm install kubeuser kubeuser/kubeuser \
+helm install kubeuser kubeuser/kubeuser --wait \
   --namespace kubeuser --create-namespace \
   --set env.KUBERNETES_API_SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
 
@@ -78,7 +78,8 @@ spec:
     - existingClusterRole: view
 EOF
 
-# 4. Get the kubeconfig and use it
+# 4. Wait for the certificate, then get the kubeconfig and use it
+kubectl wait --for=jsonpath='{.status.expiryTime}' user/alice --timeout=120s
 kubectl get secret alice-kubeconfig -n kubeuser \
   -o jsonpath='{.data.config}' | base64 -d > alice.kubeconfig
 kubectl --kubeconfig alice.kubeconfig get pods -A

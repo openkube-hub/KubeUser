@@ -28,7 +28,7 @@ Check what was stored with `kubectl get user <name> -o yaml`. To change the defa
 with Helm:
 
 ```bash
-helm upgrade --install kubeuser kubeuser/kubeuser \
+helm upgrade kubeuser kubeuser/kubeuser --namespace kubeuser --reuse-values \
   --set authDefaults.ttl=720h \
   --set authDefaults.autoRenew=false
 ```
@@ -98,7 +98,12 @@ ClusterRoles, and [`examples/users/`](../examples/users/) has more User manifest
 
 ## Get a user's kubeconfig
 
+The Secret appears once the certificate is issued, usually within seconds. Wait for
+`status.expiryTime` to be set:
+
 ```bash
+kubectl wait --for=jsonpath='{.status.expiryTime}' user/<username> --timeout=120s
+
 kubectl get secret <username>-kubeconfig -n kubeuser \
   -o jsonpath='{.data.config}' | base64 -d > <username>.kubeconfig
 
@@ -116,9 +121,11 @@ kubectl get users -o wide      # adds Bootstrap and Message
 kubectl describe user alice    # conditions and events
 ```
 
-Wait for a new user with `kubectl wait --for=condition=Ready user/alice`. While a
-certificate is being renewed, `status.phase` is `Renewing` and `status.rotationStep`
-shows the step. Renewal timing is explained in [Auto-renewal](auto-renewal.md).
+Phase `Active` and the `Ready` condition are set as soon as the role bindings exist,
+before the certificate is issued, so don't use them to wait for a new user's
+kubeconfig; wait for `status.expiryTime` as shown above. While a certificate is being
+renewed, `status.phase` is `Renewing` and `status.rotationStep` shows the step.
+Renewal timing is explained in [Auto-renewal](auto-renewal.md).
 
 ## Removing access
 

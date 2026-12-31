@@ -50,12 +50,12 @@ user's credential link is sent.
 
 | Field | Description |
 |---|---|
-| `status.phase` | `Pending`, `Active`, `Ready`, `Renewing`, `Expired` or `Error` |
+| `status.phase` | `Pending`, `Active`, `Renewing`, `Expired` or `Error`. `Active` is set once the bindings exist, before the certificate is issued. (`Ready` is in the enum but never set) |
 | `status.message` | Human-readable detail for the current phase |
-| `status.expiryTime` | `NotAfter` of the current certificate |
+| `status.expiryTime` | `NotAfter` of the current certificate. Empty until the first certificate is issued; wait on this field for a new user's kubeconfig |
 | `status.nextRenewalAt` | When the next automatic renewal is due |
 | `status.rotationStep` | Progress of a running renewal: `CreatingCSR`, `WaitingForApproval`, `PerformingAtomicFlip`, `Finalizing` |
-| `status.conditions` | `Ready` (provisioned and valid) and `Renewing` (set to `False` once a renewal finishes) |
+| `status.conditions` | `Ready` (set `True` once the bindings exist, before the certificate is issued) and `Renewing` (set to `False` once a renewal finishes) |
 | `status.renewalHistory` | The last 10 renewal attempts, with result and CSR name |
 | `status.renewalBackoff` | Set while renewal waits after denied or failed requests |
 | `status.bootstrapPhase` | Reserved for the planned bootstrap flow |

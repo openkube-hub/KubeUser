@@ -40,15 +40,18 @@ admission webhooks and runs one reconciler for the cluster-scoped `User` resourc
 
 ## Issuing a certificate
 
-1. The controller generates a private key and keeps it **only in memory**.
-2. It creates a CSR for the configured signer (`kubernetes.io/kube-apiserver-client`
+1. RoleBindings and ClusterRoleBindings are created for the roles in the spec. From
+   here the User shows phase `Active` and `Ready=True`, although no certificate
+   exists yet.
+2. The controller generates a private key and keeps it **only in memory**.
+3. It creates a CSR for the configured signer (`kubernetes.io/kube-apiserver-client`
    by default) with `CN=<user>` and no groups.
-3. Before approving, it checks the CSR against the key it holds: signer, usages,
+4. Before approving, it checks the CSR against the key it holds: signer, usages,
    subject and public key. A CSR that does not match, for example one someone else
    created at the expected name, is deleted and replaced.
-4. Once the signer has issued the certificate, the controller writes
-   `<user>-kubeconfig` (certificate, key, cluster CA, API server address) in one write.
-5. RoleBindings and ClusterRoleBindings are created for the roles in the spec.
+5. Once the signer has issued the certificate, the controller writes
+   `<user>-kubeconfig` (certificate, key, cluster CA, API server address) in one write
+   and sets `status.expiryTime`.
 
 The kubeconfig Secret is the only place the private key is stored at rest.
 

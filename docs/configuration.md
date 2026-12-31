@@ -2,8 +2,8 @@
 
 KubeUser is configured through environment variables on the controller. With Helm
 you set them through chart values; with Kustomize, edit
-`config/manager/manager.yaml`. Every chart value is documented in the
-[chart README](../helm/kubeuser/README.md).
+`config/manager/manager.yaml`. All chart values are listed, with comments, in
+[`values.yaml`](../helm/kubeuser/values.yaml).
 
 ## Environment variables
 
@@ -15,7 +15,7 @@ you set them through chart values; with Kustomize, edit
 | `KUBEUSER_SIGNER_NAME` | `signerName` | `kubernetes.io/kube-apiserver-client` | Signer used for every CSR. A custom signer must also be listed in `rbac.signerResourceNames`, and must answer within 24 hours and within the lifetime of the controller pod, because in-flight private keys are held only in controller memory. See [Cluster compatibility](cluster-compatibility.md) |
 | `KUBEUSER_DEFAULT_TTL` | `authDefaults.ttl` | `2160h` | TTL the mutating webhook writes into Users that don't set one |
 | `KUBEUSER_DEFAULT_AUTORENEW` | `authDefaults.autoRenew` | `true` | `autoRenew` the mutating webhook writes into Users that don't set it. Only `false`, `False`, `NO`, `no` and `0` mean false |
-| `CLUSTER_DOMAIN` | `env.CLUSTER_DOMAIN` | `cluster.local` | Cluster DNS domain. Used only for a startup check that `kubernetes.default.svc.<domain>` resolves; the controller exits if it does not |
+| `CLUSTER_DOMAIN` | `env.CLUSTER_DOMAIN` | `cluster.local` | Cluster DNS domain. Used only for a startup check, run only in-cluster, that `kubernetes.default.svc.<domain>` resolves; the controller exits if it does not |
 | `KUBEUSER_GRACEFUL_SHUTDOWN_TIMEOUT` | `manager.gracefulShutdownTimeoutSeconds` | `30s` | How long the controller waits for running work on shutdown. Helm checks that `terminationGracePeriodSeconds` is at least 5s longer |
 
 Changes to `authDefaults` only affect Users created afterwards; existing Users keep
