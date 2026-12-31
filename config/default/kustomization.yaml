@@ -40,4 +40,4 @@ patches:
     kind: Deployment
 
 
-# No cert-manager needed - certificates are self-managed by the controller
+# Webhook serving certificates are issued by cert-manager (see ../webhook/issuer.yaml).

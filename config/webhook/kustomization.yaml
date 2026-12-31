@@ -13,4 +13,5 @@ patches:
     kind: ValidatingWebhookConfiguration
     name: validating-webhook-configuration
 
-# No cert-manager replacements needed - certificates are self-managed by the controller
+# cert-manager issues the serving certificate (issuer.yaml) and injects its CA into the
+# validating webhook via the patch above. The mutating webhook gets no CA injection.

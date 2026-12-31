@@ -132,18 +132,14 @@ When User resource is deleted:
 
 KubeUser uses different webhook certificate approaches depending on the environment:
 
-#### Local Development and Testing
-Uses **self-signed certificates** managed internally by the controller:
+#### Local Development (`make run`)
+When the controller runs on your machine, `make run` calls
+`hack/generate-local-certs.sh`, which uses `openssl` to write a self-signed serving
+certificate to `/tmp/k8s-webhook-server/serving-certs/`. The controller does not
+create or rotate webhook certificates itself.
 
-```yaml
-# From config comments:
-# No cert-manager needed - certificates are self-managed by the controller
-```
-
-The controller generates and manages webhook certificates automatically for local development and testing scenarios.
-
-#### Production Environments
-Uses **cert-manager** for proper certificate management:
+#### In-cluster Installs (Helm and Kustomize)
+Both install methods use **cert-manager**, which must be installed first:
 
 ```yaml
 # Self-signed issuer for production
@@ -241,8 +237,8 @@ spec:
 
 ### Environment Variables
 
-- **KUBERNETES_API_SERVER**: API server URL for kubeconfig generation (default: `https://127.0.0.1:6443`)
-- **KUBEUSER_MIN_DURATION**: Internal testing override for minimum TTL (default: `24h`, not exposed in Helm values.yaml)
+All controller settings, including `KUBERNETES_API_SERVER` and the TTL defaults, are
+listed in [Configuration](configuration.md).
 
 ## Troubleshooting
 
@@ -356,4 +352,4 @@ kubectl --kubeconfig <(kubectl get secret username-kubeconfig -n kubeuser -o jso
 
 - [Auto-Renewal Feature](auto-renewal.md) - Detailed certificate renewal and rotation
 - [Webhook Validation](webhook-validation.md) - Details about admission webhook certificates
-- [User Management](../README.md) - Overall user management features
+- [User Guide](user-guide.md) - Creating Users and retrieving kubeconfigs
