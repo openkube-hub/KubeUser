@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	github.com/go-logr/logr v1.4.4
-	github.com/onsi/ginkgo/v2 v2.40.2
+	github.com/onsi/ginkgo/v2 v2.40.4
 	github.com/onsi/gomega v1.47.4
 	github.com/prometheus/client_golang v1.25.0
 	golang.org/x/time v0.16.0
