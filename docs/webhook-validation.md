@@ -96,7 +96,7 @@ Uses **cert-manager** for proper certificate lifecycle management:
 ### For Production
 - **cert-manager**: Must be installed in your cluster
   ```bash
-  kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.19.2/cert-manager.yaml
+  kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.19.6/cert-manager.yaml
   ```
 
 ## Configuration
@@ -293,4 +293,4 @@ EOF
 
 - [Certificate Management](certificate-management.md) - Details about user certificate creation and storage
 - [Auto-Renewal Feature](auto-renewal.md) - User certificate renewal and rotation details
-- [User Management](../README.md) - Overall user management features
+- [User Guide](user-guide.md) - Creating Users and retrieving kubeconfigs

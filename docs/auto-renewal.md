@@ -356,13 +356,10 @@ kubectl get user alice -o jsonpath='{.status}' | jq .
 - **Cleanup**: CSRs removed after successful rotation
 
 ### Audit and Compliance
-- **Complete History**: All renewal attempts logged
+- **Renewal History**: The last 10 renewal attempts are kept in `status.renewalHistory`
 - **Deterministic Operations**: Reproducible and auditable
 - **Owner References**: Clear resource ownership and lifecycle
 
 ## Future Enhancements
 
-- **Certificate Authority Rotation**: Support for CA certificate updates
-- **External CA Integration**: Support for external certificate authorities
-- **Webhook Notifications**: Configurable webhooks for renewal events
-- **Advanced Scheduling**: More sophisticated renewal timing algorithms
+Planned and proposed work is tracked in the [Roadmap](../ROADMAP.md).

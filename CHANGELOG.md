@@ -122,6 +122,13 @@ for those releases are on the
   `kubectl get users -o wide`. See #102.
 
 ### Changed
+- **Shorter README; details moved to `docs/`.** Installation, the user guide,
+  the User API reference, configuration and architecture now have their own
+  pages, indexed in `docs/README.md`; planned work is in `ROADMAP.md`. Stale
+  facts were corrected: the code default of `KUBERNETES_API_SERVER`, three
+  undocumented environment variables, the cert-manager version, and a
+  non-existent `AutoRenewal` condition. `docs/metrics-implementation.md` was
+  removed.
 - **The private key is stored in one Secret instead of two.** Initial issuance
   no longer writes `<user>-key`. While the CSR is created, approved and signed,
   the key is held in controller memory and nowhere else; it is written once,
